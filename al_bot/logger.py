@@ -7,6 +7,7 @@ from datetime import datetime
 import logging
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
+import sys
 import threading
 from typing import Any
 
@@ -67,9 +68,11 @@ def setup_logging(level: int = logging.INFO, log_dir: Path | None = None) -> log
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
-    console_handler = logging.StreamHandler()
-    console_handler.setFormatter(fmt)
-    root_logger.addHandler(console_handler)
+    # 打包的無視窗版（AzurLaneBotW.exe）沒有 stderr，只寫檔案與記憶體日誌
+    if sys.stderr is not None:
+        console_handler = logging.StreamHandler()
+        console_handler.setFormatter(fmt)
+        root_logger.addHandler(console_handler)
 
     file_handler = TimedRotatingFileHandler(
         filename=str(target_dir / "al_bot.log"),
