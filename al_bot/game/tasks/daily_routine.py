@@ -732,7 +732,8 @@ class DailyRoutineTask(BaseTask):
     # 3. 後宅（收愛心/經驗 + 依自訂食物優先順序補糧）
     # ------------------------------------------------------------------
     def _run_dorm(self, food_clicks: int = 5, food_priority: list[str] | None = None) -> str:
-        priority = food_priority or ["海軍咖哩", "皇家料理", "氧氣可樂"]
+        # 預設僅用非鑽石食物（海軍咖哩/氧氣可樂/魚雷天婦羅），避免誤觸皇家料理/滿漢全席缺貨補鑽彈窗
+        priority = food_priority or ["海軍咖哩", "氧氣可樂", "魚雷天婦羅", "西瓜"]
         logger.info("【每日例行】開始巡視後宅，優先食物：%s", " > ".join(priority))
         if not self._open_living_area_subpage(KW["dorm_entry"], "後宅", fallback_pos=POS["living_dorm"]):
             return "未找到後宅入口"
@@ -784,11 +785,18 @@ class DailyRoutineTask(BaseTask):
                 self.device.tap(*target_pos, label=f"後宅投餵-{used_food}")
                 self.device.sleep(0.55)
                 fed += 1
-                if fed % 2 == 0:
-                    chk = self.nav.capture()
-                    if self.vision.ocr.find_first(chk, ("存糧已滿", "已滿", "上限", "數量不足")) is not None:
-                        logger.info("後宅存糧已滿或該食物用盡，停止投餵")
-                        break
+                chk = self.nav.capture()
+                chk_boxes = self.vision.ocr.scan(chk)
+                # 若食物庫存歸零跳出購買彈窗（尤其是鑽石食物），一律立即取消並停止投餵！
+                if self.nav.handle_common_popups(chk, chk_boxes):
+                    logger.info("後宅偵測到補買/提示彈窗，已安全取消並停止投餵")
+                    break
+                if self.vision.ocr.find_first(chk, ("存糧已滿", "已滿", "上限", "數量不足", "購買"), boxes=chk_boxes) is not None:
+                    cancel = self.vision.ocr.find_first(chk, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"])
+                    if cancel:
+                        self.device.tap(cancel.cx, cancel.cy, label="取消後宅購買彈窗")
+                    logger.info("後宅存糧已滿或該食物庫存用盡，停止投餵")
+                    break
 
             self.device.tap(*POS["safe_blank"], label="關閉食物視窗")
 

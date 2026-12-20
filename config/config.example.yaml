@@ -86,10 +86,9 @@ daily_routine:
   dorm_food_clicks: 5
   dorm_food_priority:
     - '海軍咖哩'
-    - '皇家料理'
-    - '滿漢全席'
     - '氧氣可樂'
     - '魚雷天婦羅'
+    - '西瓜'
   guild: true
   guild_rules:
     submit_priority:

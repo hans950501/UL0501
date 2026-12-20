@@ -7,6 +7,7 @@ from pathlib import Path
 import time
 from typing import Iterable
 
+import cv2
 import numpy as np
 
 from al_bot.config import LOGS_DIR
@@ -17,6 +18,60 @@ from al_bot.vision.matcher import MatchResult, ScreenVision
 from al_bot.vision.ocr import OCRBox, ROI
 
 logger = get_logger("navigator")
+
+# 全域禁止確認的「消耗鑽石 / 真實貨幣儲值 / 付費擴建」危險關鍵字
+GEM_DANGER_KEYWORDS: tuple[str, ...] = (
+    "鑽石",
+    "紅尖尖",
+    "儲值",
+    "購買鑽石",
+    "擴充船塢",
+    "擴充倉庫",
+    "擴建",
+    "解鎖欄位",
+    "貿易許可證",
+    "換裝禮盒",
+    "優惠禮包",
+    "TWD",
+    "NT$",
+    "USD",
+    "花費",
+    "消耗鑽",
+)
+
+
+def detect_dialog_gem_danger(
+    image: np.ndarray,
+    boxes: list[OCRBox],
+    vision: ScreenVision,
+) -> str | None:
+    """
+    全域紅尖尖（鑽石）與付費儲值防呆偵測：
+    只要中央彈窗區域出現鑽石/儲值/擴建關鍵字，或在彈窗內容區偵測到洋紅色鑽石圖示，
+    即回傳攔截原因，禁止任何模組按下「確定 / 購買」。
+    """
+    dialog_boxes = [
+        b for b in boxes
+        if 200 <= b.cx <= 1080 and 120 <= b.cy <= 620
+    ]
+    hit = vision.ocr.find_first(image, GEM_DANGER_KEYWORDS, boxes=dialog_boxes)
+    if hit is not None:
+        return f"文字攔截({hit.text})"
+
+    # 檢查彈窗中央文字區（避開下方 y>=480 的紅色取消按鈕）是否出現高飽和洋紅色鑽石圖示（H: 158..177）
+    has_confirm_and_cancel = (
+        vision.ocr.find_first(image, KW["confirm"], boxes=dialog_boxes) is not None
+        and vision.ocr.find_first(image, KW["cancel"], boxes=dialog_boxes) is not None
+    )
+    if has_confirm_and_cancel and image.shape[0] >= 480 and image.shape[1] >= 1000:
+        crop = image[200:460, 320:960]
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        # 碧藍航線鑽石圖示為洋紅/玫紅色（H 158~177，與取消按鈕的橘紅 H 0~10 明顯區隔）
+        gem_mask = cv2.inRange(hsv, np.array([158, 135, 135]), np.array([177, 255, 255]))
+        if int(cv2.countNonZero(gem_mask)) >= 45:
+            return "彈窗偵測到紅尖尖(鑽石)圖示"
+
+    return None
 
 
 class NavigationError(RuntimeError):
@@ -92,6 +147,18 @@ class GameNavigator:
         回傳 True 代表有處理到彈窗（呼叫端應重新截圖再判斷）。
         """
         scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
+
+        # 0. 最高優先：全域零鑽石消耗防呆（絕不點擊任何消耗鑽石/擴建/儲值視窗的確定！）
+        gem_reason = detect_dialog_gem_danger(image, scanned, self.vision)
+        if gem_reason is not None:
+            logger.error("【零鑽石防護攔截】偵測到疑似消耗鑽石/付費視窗（%s），立即自動取消！", gem_reason)
+            self.save_debug_screenshot("gem_guard_blocked", image)
+            cancel = self.vision.ocr.find_first(image, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"], boxes=None)
+            if cancel is not None:
+                self.device.tap(cancel.cx, cancel.cy, label="零鑽石防護-取消")
+            else:
+                self.device.tap(*POS["safe_blank"], label="零鑽石防護-關閉")
+            return True
 
         # 1. 船塢已滿保護
         if self.vision.ocr.find_first(image, KW["dock_full"], boxes=scanned) is not None:
@@ -268,20 +335,27 @@ class GameNavigator:
         deadline = time.time() + timeout
         while True:
             img = self.capture()
-            boxes = self.vision.ocr.scan(img, roi=roi) if keywords else None
+            full_boxes = self.vision.ocr.scan(img)
+            # 任何點擊確認/購買/兌換動作前，先過全域零鑽石防呆！
+            if detect_dialog_gem_danger(img, full_boxes, self.vision) is not None:
+                self.handle_common_popups(img, full_boxes)
+                return None
+
+            boxes = full_boxes if roi is None else [
+                b for b in full_boxes if roi[0] <= b.cx <= roi[2] and roi[1] <= b.cy <= roi[3]
+            ]
             hit = self.vision.find_button(
                 img,
                 template_name=template_name,
                 keywords=keywords,
                 roi=roi,
-                ocr_boxes=boxes,
+                ocr_boxes=boxes if keywords else None,
             )
             if hit is not None:
                 self.device.tap(hit.cx, hit.cy, label=label or hit.name)
                 return hit
 
             # 若找不到目標，檢查是否有干擾彈窗
-            full_boxes = boxes if roi is None else self.vision.ocr.scan(img)
             if self.handle_common_popups(img, full_boxes):
                 self.device.sleep(0.8)
                 continue

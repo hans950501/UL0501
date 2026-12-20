@@ -17,7 +17,7 @@ from al_bot.device.adb import ADBDevice
 from al_bot.device.ldplayer import LDPlayerController
 from al_bot.engine.runner import BotRunner
 from al_bot.engine.scheduler import DailyScheduler
-from al_bot.game.navigator import GameNavigator
+from al_bot.game.navigator import GameNavigator, detect_dialog_gem_danger
 from al_bot.game.tasks.daily_hard import parse_stage_code
 from al_bot.game.tasks.daily_routine import (
     BookCandidate,
@@ -357,6 +357,39 @@ class TestCoreModules(unittest.TestCase):
         self.assertTrue(example_mgr.get("opsi_shop", "enabled"))
         self.assertIn("ur_design_plan", example_mgr.get("opsi_shop", "enabled_items"))
         self.assertIn("opsi_shop", DEFAULT_CONFIG)
+
+    def test_global_zero_gem_spend_guard(self) -> None:
+        """驗證全域零鑽石防護：文字與紅尖尖圖示彈窗均強制攔截並點擊取消，絕不按確定."""
+        dev = _FakeDevice()
+        vis = ScreenVision()
+        nav = GameNavigator(dev, vis, save_error_screenshots=False)  # type: ignore[arg-type]
+
+        # 情境 1：船塢擴充 / 購買皇家料理含鑽石文字彈窗
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        gem_text_boxes = [
+            OCRBox("是否花費200鑽石擴充船塢？", "是否花费200钻石扩充船坞", 0.98, 420, 300, 860, 340),
+            OCRBox("取消", "取消", 0.99, 430, 480, 530, 520),
+            OCRBox("確定", "确定", 0.99, 750, 480, 850, 520),
+        ]
+        self.assertIsNotNone(detect_dialog_gem_danger(blank, gem_text_boxes, vis))
+        handled = nav.handle_common_popups(blank, boxes=gem_text_boxes)
+        self.assertTrue(handled)
+        # 確認沒有點「確定(800, 500)」，而是點安全取消/關閉
+        self.assertTrue(all(x < 700 for x, _, _ in dev.taps))
+
+        # 情境 2：無「鑽石」文字、僅有紅尖尖洋紅圖示的彈窗（例如軍火商店 80 鑽石教材確認視窗）
+        gem_img = np.zeros((720, 1280, 3), dtype=np.uint8)
+        # 在彈窗中央繪製 BGR (110, 20, 235) -> HSV H≈167 高飽和洋紅鑽石圖示
+        gem_img[310:335, 580:605] = (110, 20, 235)
+        icon_only_boxes = [
+            OCRBox("確認購買 80？", "确认购买80", 0.95, 520, 300, 740, 340),
+            OCRBox("取消", "取消", 0.99, 430, 480, 530, 520),
+            OCRBox("確定", "确定", 0.99, 750, 480, 850, 520),
+        ]
+        reason = detect_dialog_gem_danger(gem_img, icon_only_boxes, vis)
+        self.assertIsNotNone(reason)
+        assert reason is not None
+        self.assertIn("鑽石", reason)
 
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")

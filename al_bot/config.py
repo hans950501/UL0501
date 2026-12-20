@@ -189,7 +189,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
         "dorm": True,
         "dorm_food_clicks": 5,
-        "dorm_food_priority": ["海軍咖哩", "皇家料理", "滿漢全席", "氧氣可樂", "魚雷天婦羅"],
+        # 預設僅列非鑽石後宅食物（皇家料理/滿漢全席庫存為 0 時會問是否花鑽石，故預設排除）
+        "dorm_food_priority": ["海軍咖哩", "氧氣可樂", "魚雷天婦羅", "西瓜"],
         "guild": True,
         "guild_rules": {
             "submit_priority": copy.deepcopy(DEFAULT_GUILD_PRIORITY),
