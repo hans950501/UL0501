@@ -4,11 +4,17 @@
 
 | 順序 | 設定 | 確認日期 |
 | --- | --- | --- |
-| 1 | 私下漏洞回報 | 未開 |
-| 2 | 標籤 | 未建 |
-| 3 | Actions 唯讀權限 | 未確認 |
-| 4 | 密碼掃描、推送攔截、Dependabot 警示 | 未確認 |
-| 5 | 主分支規則 | 未生效 |
+| 1 | 私下漏洞回報 | 2026-12-21（`enabled: true`） |
+| 2 | 標籤 | 2026-12-21（9 個新增，原有 12 個保留） |
+| 3 | Actions 唯讀權限 | 2026-12-21（`read`，不能核准 PR） |
+| 4 | 密碼掃描、推送攔截、Dependabot 警示 | 2026-12-21（三項皆開；Dependabot security updates 未開） |
+| 5 | 主分支規則 | 2026-12-21（Ruleset `30055751`，負向驗證見下） |
+
+**負向驗證（2026-12-21，一次性 PR #6，已關閉、分支已刪，`main` 未變動）**
+- `final-gate` 失敗時以 squash 合併：HTTP 405 `Required status check "final-gate" is failing.`
+- 以 merge commit 合併：HTTP 405 `Merge commits are not allowed on this repository.`
+
+**尚未決定**：倉庫層級的合併方式仍三種全開（規則集已限制 `main` 只能 squash）；合併後自動刪除分支未開。
 
 倉庫已公開：`git log --format='%an <%ae>' | sort -u` 列出的作者名稱和信箱都是公開的。
 
