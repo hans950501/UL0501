@@ -4,11 +4,24 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
+import sys
 from typing import Any
 
 import yaml
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+def _project_root() -> Path:
+    """使用者資料（設定、日誌、範本）的根目錄.
+
+    原始碼執行時是倉庫根目錄；PyInstaller 打包後是 exe 所在資料夾，
+    這樣設定與日誌會留在 exe 旁邊，而不是寫進唯讀的 _internal 資料夾。
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+PROJECT_ROOT = _project_root()
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config" / "config.yaml"
 TEMPLATES_DIR = PROJECT_ROOT / "assets" / "templates"
 LOGS_DIR = PROJECT_ROOT / "logs"

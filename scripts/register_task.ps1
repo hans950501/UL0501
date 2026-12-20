@@ -19,11 +19,20 @@ param(
 $ErrorActionPreference = "Stop"
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
+$BundledExe = Join-Path $ProjectRoot "AzurLaneBotW.exe"
 $PythonW = Join-Path $ProjectRoot ".venv\Scripts\pythonw.exe"
 $MainPy = Join-Path $ProjectRoot "main.py"
 
-if (-not (Test-Path $PythonW)) {
-    Write-Error "找不到虛擬環境直譯器：$PythonW，請先確認 .venv 已建立。"
+if (Test-Path $BundledExe) {
+    # 發行版（exe）：用無視窗版本背景執行
+    $Executable = $BundledExe
+    $ArgPrefix = ""
+} elseif (Test-Path $PythonW) {
+    # 原始碼版：用虛擬環境的 pythonw 執行 main.py
+    $Executable = $PythonW
+    $ArgPrefix = "`"$MainPy`" "
+} else {
+    Write-Error "找不到 AzurLaneBotW.exe 或虛擬環境直譯器：$PythonW。原始碼版請先執行 install.bat。"
     exit 1
 }
 
@@ -42,8 +51,8 @@ if ($ParsedTimes.Count -eq 0) {
     exit 1
 }
 
-$ArgString = "`"$MainPy`" --run $Tasks"
-$Action = New-ScheduledTaskAction -Execute $PythonW -Argument $ArgString -WorkingDirectory $ProjectRoot
+$ArgString = "$ArgPrefix--run $Tasks"
+$Action = New-ScheduledTaskAction -Execute $Executable -Argument $ArgString -WorkingDirectory $ProjectRoot
 
 $Triggers = @()
 foreach ($t in $ParsedTimes) {

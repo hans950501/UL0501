@@ -1,0 +1,3 @@
+# 打包 Windows 發行版用（packaging/build.ps1），一般使用者不需要
+-r requirements.txt
+pyinstaller==6.22.3
