@@ -1,0 +1,24 @@
+# 文件索引
+
+| 想知道 | 看這裡 |
+| --- | --- |
+| 專案用途與安裝 | [README](../README.md) |
+| AI 與協作規則 | [AGENTS](../AGENTS.md) |
+| 怎麼貢獻 | [CONTRIBUTING](../CONTRIBUTING.md) |
+| 安全問題怎麼報 | [SECURITY](../SECURITY.md) |
+| 版本變更 | [CHANGELOG](../CHANGELOG.md) |
+| GitHub 設定做到哪 | [GITHUB-SETUP](GITHUB-SETUP.md) |
+| 按鈕範本怎麼採樣 | [assets/templates/README.txt](../assets/templates/README.txt) |
+
+## 任務 → 程式 → 測試
+
+| 任務 | 程式 | 測試 |
+| --- | --- | --- |
+| 模擬器啟動 / ADB | `al_bot/device/` | `tests/test_core.py` |
+| 畫面辨識 / OCR | `al_bot/vision/` | `tests/test_core.py` |
+| 導航與鑽石防呆 | `al_bot/game/navigator.py` | `tests/test_core.py`（`detect_dialog_gem_danger`） |
+| 每日任務、委託、學院、科研 | `al_bot/game/tasks/daily_*.py`、`research.py` | `tests/test_core.py` |
+| 船塢整理 | `al_bot/game/tasks/dock_cleanup.py` | `tests/test_core.py` |
+| 大型作戰與商店 | `al_bot/game/tasks/opsi*.py` | 僅實機 |
+| 排程與執行 | `al_bot/engine/` | `tests/test_core.py` |
+| Web 控制台 | `al_bot/web/` | `tests/test_core.py` |

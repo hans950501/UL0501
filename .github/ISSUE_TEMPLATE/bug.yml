@@ -1,0 +1,62 @@
+name: 回報 BUG / 介面辨識異常
+description: 按鈕沒點到、辨識錯誤或流程卡住（不是安全漏洞）
+title: "[BUG] "
+labels: ["type:bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        可能誤花鑽石或其他安全問題，請照 SECURITY.md 私下回報，不要寫在這裡。
+        貼日誌與截圖前，請先遮蔽指揮官名稱、UID 等個人資訊。
+  - type: dropdown
+    id: module
+    attributes:
+      label: 問題發生在什麼模組？
+      multiple: true
+      options:
+        - 啟動 / 登入 / 公告關閉
+        - 每日挑戰 / 每日困難
+        - 軍事委託 / 戰術學院 / 後宅 / 大艦隊 / 任務郵件
+        - 軍部科研室 / 演習 / 世界頻道 META / 普通補給商店
+        - 船塢整理（強化與退役）
+        - 大型作戰（大世界）/ 大世界商店
+        - Web 控制台 / 安裝 / 排程
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本與環境
+      description: 工具 commit（`git rev-parse --short HEAD`）、雷電模擬器版本、解析度、伺服器
+      placeholder: "abc1234 / LDPlayer 9 / 1920x1080 / TW"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 現象與重現步驟
+      description: 卡在哪個畫面、做了什麼。重現不出來就寫「無法穩定重現」和發生次數。
+    validations:
+      required: true
+  - type: dropdown
+    id: impact
+    attributes:
+      label: 影響程度
+      options:
+        - 消耗了不該消耗的資源 / 誤退役
+        - 整個流程卡住，沒有替代做法
+        - 單一任務失敗，其他正常
+        - 外觀或文字
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: 日誌
+      description: Web 控制台日誌或 `logs/al_bot.log` 相關片段
+      render: text
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 截圖（非常重要）
+      description: 卡住畫面的截圖，或 `logs/screenshots/` 內自動存下的除錯截圖，可直接拖曳到此

@@ -1,0 +1,11 @@
+# 統一換行：原始碼用 LF，Windows 批次/PowerShell 腳本必須保留 CRLF 才能正確執行
+* text=auto eol=lf
+
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+*.ps1  text eol=crlf
+
+# 二進位檔
+*.png  binary
+*.jpg  binary
+*.onnx binary

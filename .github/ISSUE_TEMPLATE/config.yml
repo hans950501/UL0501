@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 私下回報安全漏洞
+    url: https://github.com/hans950501/UL0501/security/advisories/new
+    about: 可能誤花鑽石、控制台可被外部存取等問題請走這裡，不要開公開 issue。

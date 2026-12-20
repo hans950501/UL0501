@@ -86,6 +86,24 @@ class TestCoreModules(unittest.TestCase):
         self.assertEqual(len(dev.taps), 1)
         self.assertEqual((dev.taps[0][0], dev.taps[0][1]), (1203, 93))
 
+    def test_event_list_page_with_checkin_tab_goes_home(self) -> None:
+        """回歸測試：活動總覽頁左側「每月簽到」分頁不可被當成簽到彈窗而反覆點下方空白處."""
+        dev = _FakeDevice()
+        vis = ScreenVision()
+        nav = GameNavigator(dev, vis, save_error_screenshots=False)  # type: ignore[arg-type]
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        fake_boxes = [
+            OCRBox("活動總覽", "活动总览", 0.99, 120, 10, 230, 42),
+            OCRBox("EVENT LIST", "eventlist", 0.95, 250, 25, 320, 43),
+            OCRBox("每月簽到", "每月签到", 0.99, 30, 505, 140, 540),
+            OCRBox("敬請期待", "敬请期待", 0.99, 260, 620, 320, 690),
+        ]
+        handled = nav.handle_common_popups(blank, boxes=fake_boxes)
+        self.assertTrue(handled)
+        self.assertEqual(len(dev.taps), 1)
+        self.assertEqual((dev.taps[0][0], dev.taps[0][1]), (1234, 34))
+        self.assertFalse(nav.is_main_page(blank, boxes=fake_boxes))
+
     def test_commission_scoring_and_level_parse(self) -> None:
         rules = {
             "always_pick_keywords": ["高階科研", "魔方"],
@@ -353,7 +371,9 @@ class TestCoreModules(unittest.TestCase):
         self.assertEqual(sc_sold, 0)
 
         # 確認 config.example.yaml 語法完整可解析
-        example_mgr = ConfigManager(Path(r"e:\碧藍\config\config.example.yaml"))
+        example_path = Path(__file__).resolve().parent.parent / "config" / "config.example.yaml"
+        self.assertTrue(example_path.exists(), example_path)
+        example_mgr = ConfigManager(example_path)
         self.assertTrue(example_mgr.get("opsi_shop", "enabled"))
         self.assertIn("ur_design_plan", example_mgr.get("opsi_shop", "enabled_items"))
         self.assertIn("opsi_shop", DEFAULT_CONFIG)

@@ -229,6 +229,13 @@ class GameNavigator:
             self.device.tap(*POS["safe_blank"], label="點擊空白處繼續")
             return True
 
+        # 活動總覽頁的左側分頁也有「每月簽到」字樣，但它是整頁而非彈窗：
+        # 點下方空白只會點到「敬請期待」卡片而無限循環，必須用右上角房子回母港。
+        if self.vision.ocr.find_first(image, KW["event_list_page"], boxes=scanned) is not None:
+            logger.info("偵測到活動總覽頁，點右上角回母港")
+            self.device.tap(*POS["top_home"], label="活動總覽-回主頁")
+            return True
+
         if self.vision.ocr.find_first(image, KW["daily_checkin"], boxes=scanned) is not None:
             logger.info("處理每日簽到彈窗")
             btn = self.vision.ocr.find_first(image, KW["claim_all"], boxes=scanned)
