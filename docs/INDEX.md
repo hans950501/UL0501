@@ -22,3 +22,4 @@
 | 大型作戰與商店 | `al_bot/game/tasks/opsi*.py` | 僅實機 |
 | 排程與執行 | `al_bot/engine/` | `tests/test_core.py` |
 | Web 控制台 | `al_bot/web/` | `tests/test_core.py` |
+| 打包 Windows 發行版 | `packaging/build.ps1`、`packaging/azurlane_bot.spec` | `tests/test_core.py`（`_project_root`）＋ 實機執行 exe |

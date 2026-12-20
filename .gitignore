@@ -25,3 +25,7 @@ assets/templates/*.png
 .idea/
 .DS_Store
 Thumbs.db
+
+# 打包輸出
+build/
+dist/
