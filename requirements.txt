@@ -1,5 +1,5 @@
 opencv-python-headless>=4.10.0
-numpy>=1.26.0
+numpy>=2.5.5
 pillow>=10.0.0
 pyyaml>=6.0.0
 rapidocr>=3.0.0
