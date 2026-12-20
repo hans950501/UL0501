@@ -33,6 +33,7 @@ from al_bot.game.tasks.dock_cleanup import (
 )
 from al_bot.game.tasks.event_shop import should_buy_event_item
 from al_bot.game.tasks.meta_assist import MetaCandidate, parse_meta_level, pick_best_meta_candidate
+from al_bot.game.tasks.opsi import score_port_shop_item
 from al_bot.game.tasks.pvp import PvpOpponent, choose_pvp_opponent
 from al_bot.game.tasks.research import ResearchCandidate, score_research_project
 from al_bot.vision.matcher import ScreenVision
@@ -297,6 +298,29 @@ class TestCoreModules(unittest.TestCase):
             self.assertEqual(mgr2.get("daily_hard", "target_stage"), "13-4")
             self.assertTrue(mgr2.get("event_shop", "buy_appearance_box"))
             self.assertEqual(mgr2.get("dock_cleanup", "mode"), "auto_clean")
+
+    def test_opsi_port_shop_gear_lab_priority_and_main_page_popup_guard(self) -> None:
+        # 裝備研發設計圖 > 行動力箱/座標記錄儀 > T4金菜強化部件 > 已售罄/鑽石(0)
+        s_ur = score_port_shop_item("彩設計圖・裝備研發")
+        s_ap = score_port_shop_item("行動力儲備箱")
+        s_t4 = score_port_shop_item("通用強化部件 T4")
+        s_sold = score_port_shop_item("彩設計圖 已售罄")
+        self.assertGreater(s_ur, s_ap)
+        self.assertGreater(s_ap, s_t4)
+        self.assertGreater(s_t4, 0)
+        self.assertEqual(s_sold, 0)
+
+        # 確認公告彈窗存在時，is_main_page 必定回傳 False，不會跳過關閉公告
+        dev = _FakeDevice()
+        vis = ScreenVision()
+        nav = GameNavigator(dev, vis, save_error_screenshots=False)  # type: ignore[arg-type]
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        blurred_with_notice = [
+            OCRBox("活動公告", "活动公告", 0.99, 360, 75, 450, 110),
+            OCRBox("出擊", "出击", 0.85, 1150, 520, 1220, 560),
+            OCRBox("船塢", "船坞", 0.85, 260, 660, 310, 695),
+        ]
+        self.assertFalse(nav.is_main_page(blank, boxes=blurred_with_notice))
 
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")

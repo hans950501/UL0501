@@ -198,10 +198,12 @@ opsi:
   fleet_index: 1
   auto_use_ap_box: true
   ap_box_min_reserve: 0
+  auto_use_tuning_items: true
   port_missions: true
   clear_obscure_zones: true
   clear_abyssal_zones: true
   clear_stronghold: true
+  use_strategic_search: true
   farm_safe_zone: true
   safe_zone_corrosion: 5
   safe_zone_max_loops: 10

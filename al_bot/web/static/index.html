@@ -431,15 +431,17 @@
       </div>
 
       <div class="card">
-        <h2>🌊 大型作戰（大世界）設定</h2>
+        <h2>🌊 大型作戰（裝備研發素材優先模式）</h2>
         <div class="form-row"><label>啟用大型作戰代打</label><input type="checkbox" id="cfg_opsi_enabled"></div>
         <div class="form-row"><label>單次最長執行時間 (分鐘)</label><input type="number" id="cfg_opsi_max_min" min="5" max="180"></div>
         <div class="form-row"><label>行動力不足自動使用儲備箱</label><input type="checkbox" id="cfg_opsi_ap_box"></div>
-        <div class="form-row"><label>情報每日任務 &amp; 港口補給購買</label><input type="checkbox" id="cfg_opsi_port"></div>
+        <div class="form-row"><label>儲物艙自動使用「適性樣本」拉高適性</label><input type="checkbox" id="cfg_opsi_tuning"></div>
+        <div class="form-row"><label>港口搶購裝備研發素材 &amp; 情報每日任務</label><input type="checkbox" id="cfg_opsi_port"></div>
         <div class="form-row"><label>清理「隱秘海域」（座標記錄儀）</label><input type="checkbox" id="cfg_opsi_obscure"></div>
         <div class="form-row"><label>清理「深淵海域」（塞壬深淵座標）</label><input type="checkbox" id="cfg_opsi_abyssal"></div>
-        <div class="form-row"><label>清理「塞壬要塞」（大型據點）</label><input type="checkbox" id="cfg_opsi_stronghold"></div>
-        <div class="form-row"><label>自動循環刷安全海域</label><input type="checkbox" id="cfg_opsi_safe"></div>
+        <div class="form-row"><label>清理「塞壬要塞」（紅漩渦自動偵測）</label><input type="checkbox" id="cfg_opsi_stronghold"></div>
+        <div class="form-row"><label>優先啟動官方「計劃作戰」自動連刷素材/貓點</label><input type="checkbox" id="cfg_opsi_strategic"></div>
+        <div class="form-row"><label>安全海域備案自律循環</label><input type="checkbox" id="cfg_opsi_safe"></div>
         <div class="form-row"><label>安全海域目標侵蝕等級 (1~6)</label><input type="number" id="cfg_opsi_corrosion" min="1" max="6"></div>
         <div class="form-row"><label>安全海域單次最大循環輪數</label><input type="number" id="cfg_opsi_loops" min="1" max="50"></div>
         <div class="form-row"><label>戰損時嘗試艦隊指令休整</label><input type="checkbox" id="cfg_opsi_repair"></div>
@@ -966,10 +968,12 @@ async function loadConfig() {
   document.getElementById('cfg_opsi_enabled').checked = !!c.opsi.enabled;
   document.getElementById('cfg_opsi_max_min').value = c.opsi.max_runtime_minutes ?? 45;
   document.getElementById('cfg_opsi_ap_box').checked = !!c.opsi.auto_use_ap_box;
+  document.getElementById('cfg_opsi_tuning').checked = c.opsi.auto_use_tuning_items !== false;
   document.getElementById('cfg_opsi_port').checked = !!c.opsi.port_missions;
   document.getElementById('cfg_opsi_obscure').checked = !!c.opsi.clear_obscure_zones;
   document.getElementById('cfg_opsi_abyssal').checked = !!c.opsi.clear_abyssal_zones;
   document.getElementById('cfg_opsi_stronghold').checked = !!c.opsi.clear_stronghold;
+  document.getElementById('cfg_opsi_strategic').checked = c.opsi.use_strategic_search !== false;
   document.getElementById('cfg_opsi_safe').checked = !!c.opsi.farm_safe_zone;
   document.getElementById('cfg_opsi_corrosion').value = c.opsi.safe_zone_corrosion ?? 5;
   document.getElementById('cfg_opsi_loops').value = c.opsi.safe_zone_max_loops ?? 10;
@@ -1184,10 +1188,12 @@ async function saveConfig() {
       enabled: document.getElementById('cfg_opsi_enabled').checked,
       max_runtime_minutes: parseInt(document.getElementById('cfg_opsi_max_min').value || '45', 10),
       auto_use_ap_box: document.getElementById('cfg_opsi_ap_box').checked,
+      auto_use_tuning_items: document.getElementById('cfg_opsi_tuning').checked,
       port_missions: document.getElementById('cfg_opsi_port').checked,
       clear_obscure_zones: document.getElementById('cfg_opsi_obscure').checked,
       clear_abyssal_zones: document.getElementById('cfg_opsi_abyssal').checked,
       clear_stronghold: document.getElementById('cfg_opsi_stronghold').checked,
+      use_strategic_search: document.getElementById('cfg_opsi_strategic').checked,
       farm_safe_zone: document.getElementById('cfg_opsi_safe').checked,
       safe_zone_corrosion: parseInt(document.getElementById('cfg_opsi_corrosion').value || '5', 10),
       safe_zone_max_loops: parseInt(document.getElementById('cfg_opsi_loops').value || '10', 10),

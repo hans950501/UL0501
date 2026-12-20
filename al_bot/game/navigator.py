@@ -65,8 +65,12 @@ class GameNavigator:
             return None
 
     def is_main_page(self, image: np.ndarray, boxes: list[OCRBox] | None = None) -> bool:
-        """判斷目前是否在母港主頁（至少命中 2 個母港按鈕特徵）."""
+        """判斷目前是否在母港主頁（至少命中 2 個母港按鈕特徵，且未被公告/簽到彈窗遮擋）."""
         scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
+        if self.vision.ocr.find_first(image, KW["announcement"], boxes=scanned) is not None:
+            return False
+        if self.vision.ocr.find_first(image, KW["daily_checkin"], boxes=scanned) is not None:
+            return False
         hit_count = 0
         for kw in KW["main_page_markers"]:
             if self.vision.ocr.find_first(image, kw, boxes=scanned) is not None:

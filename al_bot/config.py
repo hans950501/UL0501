@@ -237,10 +237,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "fleet_index": 1,
         "auto_use_ap_box": True,
         "ap_box_min_reserve": 0,
-        "port_missions": True,
-        "clear_obscure_zones": True,
-        "clear_abyssal_zones": True,
-        "clear_stronghold": True,
+        "auto_use_tuning_items": True,  # 自動從儲物艙使用適性樣本/資訊記錄儀（提升適性以穩刷高侵蝕）
+        "port_missions": True,  # 情報每日任務（接取/領取/前往）＋ 港口商店優先搶購裝備研發素材與金菜
+        "clear_obscure_zones": True,  # 儲物艙清理隱秘海域（裝備研發素材/金菜）
+        "clear_abyssal_zones": True,  # 儲物艙清理深淵海域（高價值裝備研發素材/彩設計圖）
+        "clear_stronghold": True,  # 清理塞壬要塞（透過情報「前往」或總覽紅漩渦定位）
+        "use_strategic_search": True,  # 優先使用遊戲內建「計劃作戰」自動連續清圖與貓點打撈裝備研發素材
         "farm_safe_zone": True,
         "safe_zone_corrosion": 5,
         "safe_zone_max_loops": 10,

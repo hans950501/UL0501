@@ -81,6 +81,7 @@ POS = {
     "opsi_overview": (1028, 659),   # 底部「作戰總覽」
     "opsi_enter_port": (1221, 665), # 右下「進入港口」
     "opsi_auto_search": (1232, 538),# 右側「自律尋敵」
+    "opsi_strategic": (1229, 595),  # 右側「計劃作戰」（官方連續自律清圖/安全海域重複刷）
     "opsi_order": (1250, 270),      # 右側「FLEET」艦隊指令
     "opsi_exit": (58, 48),          # 左上返回主頁
     "opsi_map_center": (640, 360),
@@ -228,7 +229,9 @@ KW = {
     "opsi_storage": ("儲物艙", "儲物倉", "CARGO BAY"),
     "opsi_info": ("情報", "DETAILS", "任務"),
     "opsi_auto_search": ("自律尋敵", "自律"),
-    "opsi_auto_stop": ("取消自律", "自律中", "自律尋敵中"),
+    "opsi_strategic": ("計劃作戰", "計畫作戰"),
+    "opsi_auto_stop": ("取消自律", "自律中", "自律尋敵中", "計劃作戰中", "計畫作戰中", "中止作戰"),
+    "opsi_tuning_item": ("適性", "樣本", "資訊記錄儀", "信息記錄儀", "效能樣本"),
     "opsi_order": ("FLEET", "艦隊指令", "指令"),
     "opsi_repair": ("艦隊休整", "休整", "維修"),
     "opsi_enter_zone": ("進入海域", "前往海域", "移動", "進入"),
