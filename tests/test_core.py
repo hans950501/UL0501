@@ -104,6 +104,19 @@ class TestCoreModules(unittest.TestCase):
         self.assertEqual((dev.taps[0][0], dev.taps[0][1]), (1234, 34))
         self.assertFalse(nav.is_main_page(blank, boxes=fake_boxes))
 
+    def test_project_root_uses_exe_folder_when_frozen(self) -> None:
+        """打包成 exe 後，設定與日誌要放在 exe 旁邊，而不是唯讀的 _internal 內."""
+        import sys
+        from unittest import mock
+
+        from al_bot import config as cfg_module
+
+        source_root = cfg_module._project_root()
+        self.assertTrue((source_root / "al_bot").is_dir())
+        fake_exe = Path(tempfile.gettempdir()) / "AzurLaneBot" / "AzurLaneBot.exe"
+        with mock.patch.object(sys, "frozen", True, create=True), mock.patch.object(sys, "executable", str(fake_exe)):
+            self.assertEqual(cfg_module._project_root(), fake_exe.resolve().parent)
+
     def test_commission_scoring_and_level_parse(self) -> None:
         rules = {
             "always_pick_keywords": ["高階科研", "魔方"],

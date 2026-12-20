@@ -20,7 +20,18 @@
 
 ---
 
-## 🚀 下載後直接開始使用（3 步驟）
+## 📦 免安裝版（推薦，不需要 Python）
+
+1. 到 [Releases](https://github.com/hans950501/UL0501/releases/latest) 下載 `AzurLaneBot-v*-win64.zip`，解壓縮到任意資料夾。
+2. 雷電模擬器開啟 **ADB 偵錯 →「開啟本地連線」**，解析度 16:9。
+3. 雙擊 **`AzurLaneBot.exe`**，瀏覽器會打開 `http://127.0.0.1:8765`。
+4. 每日自動執行：在該資料夾的 PowerShell 執行 `powershell -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -Times "00:20,20:00" -Tasks "all"`（會用無視窗的 `AzurLaneBotW.exe` 背景執行）。
+
+詳細說明見壓縮檔內的 `使用說明.txt`。exe 沒有數位簽章，Windows SmartScreen 可能會攔下：請確認是從本倉庫 Releases 下載，並比對 `.sha256` 雜湊值。
+
+---
+
+## 🚀 原始碼版（3 步驟）
 
 ### 1. 準備環境
 - Windows 10 / 11

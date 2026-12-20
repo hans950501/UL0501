@@ -1,0 +1,38 @@
+碧藍航線繁中服自動代打工具（Windows 免安裝版）
+================================================
+
+這個版本已經包含 Python 與所有套件，不需要另外安裝 Python。
+
+【第一次使用】
+1. 雷電模擬器：設定 → 其他設定 → ADB 偵錯，改成「開啟本地連線」，解析度用 16:9（1280x720 或 1920x1080）。
+2. 強烈建議在遊戲設定中開啟「初次獲得艦船時自動鎖定」。
+3. 雙擊 AzurLaneBot.exe，瀏覽器會打開控制台 http://127.0.0.1:8765
+   （黑色視窗是程式本體，關掉它就會停止）
+4. 第一次啟動會在 config\ 建立 config.yaml，你的設定都存在這裡。
+
+【每天自動執行】
+在這個資料夾按住 Shift + 右鍵 →「在這裡開啟 PowerShell」，執行：
+  powershell -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -Times "00:20,20:00" -Tasks "all"
+排程會用 AzurLaneBotW.exe 在背景執行，不會跳出視窗。
+
+【更新版本】
+下載新版 ZIP 解壓縮後，把舊資料夾裡的 config\config.yaml 複製到新資料夾的 config\ 即可。
+若有自己採樣的按鈕範本，也一併複製 assets\templates\*.png。
+
+【檔案位置】
+  config\config.yaml      你的設定
+  logs\al_bot.log         執行日誌（保留 14 天）
+  logs\screenshots\       除錯截圖（回報問題時請附上，記得遮蔽指揮官名稱）
+
+【Windows 顯示「已保護您的電腦」】
+這個 exe 沒有數位簽章，SmartScreen 可能會攔下。請確認是從
+https://github.com/hans950501/UL0501/releases 下載，並比對 .sha256 檔案的雜湊值，
+再按「其他資訊 → 仍要執行」。
+
+【回報問題】
+https://github.com/hans950501/UL0501/issues
+安全問題（例如可能誤花鑽石）請走私下回報：
+https://github.com/hans950501/UL0501/security/advisories/new
+
+本工具只供個人學習與輔助操作研究使用。使用自動化工具可能違反遊戲服務條款，帳號風險由使用者自行承擔。
+MIT License
