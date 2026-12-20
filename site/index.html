@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>碧藍航線繁中服自動代打工具（雷電模擬器低資源版）</title>
+<meta name="description" content="專為碧藍航線繁中服＋雷電模擬器打造的輕量開源自動代打工具：每日任務、軍事委託、科研、大世界，內建零鑽石消費防護。">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <p class="eyebrow">開源 · MIT · Windows 10 / 11</p>
+    <h1>碧藍航線繁中服<br>自動代打工具</h1>
+    <p class="lead">給<strong>繁中服（新版 UI）＋ 雷電模擬器 9 / 14</strong> 用的輕量工具。背景執行，平時幾乎不吃資源；用本機網頁控制台調整策略，也能交給 Windows 排程每天自動跑。</p>
+    <div class="cta">
+      <a class="btn primary" href="https://github.com/hans950501/UL0501/releases/latest">下載最新版</a>
+      <a class="btn" href="https://github.com/hans950501/UL0501">GitHub 原始碼</a>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="safety">
+    <div class="wrap">
+      <h2>先講安全</h2>
+      <ul class="pillars">
+        <li><b>零鑽石消費</b><span>所有確認視窗都會先檢查：看到鑽石文字或圖示，一律按取消。</span></li>
+        <li><b>不誤退役</b><span>船塢整理會保護已鎖定、高稀有度、META 與練過等級的艦船，退役前還有確認彈窗煞車。</span></li>
+        <li><b>只在本機</b><span>控制台只綁定 <code>127.0.0.1</code>，設定與日誌都留在你的電腦，不會上傳。</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>功能</h2>
+      <div class="grid">
+        <article><h3>⚔️ 每日挑戰與困難</h3><p>每日挑戰一鍵快速作戰掃蕩；困難關卡自選章節（如 12-4），刷滿 3 次。</p></article>
+        <article><h3>📨 軍事委託</h3><p>高階科研必刷；隊伍裡有 125 等的艦船會自動換掉；限時大量家具幣優先；一般委託挑石油最多的。</p></article>
+        <article><h3>📚 戰術學院</h3><p>依艦船稀有度選書，金色加成用完改用紫色加成書；技能練滿自動換下一艘。</p></article>
+        <article><h3>🧪 軍部科研室</h3><p>7 類科研在網頁上拖曳排序，決定優先順序。</p></article>
+        <article><h3>🛡️ 大艦隊後勤</h3><p>強化部件依部位與 T1–T3 細分，用黑白名單管理，白名單可拖曳排序。</p></article>
+        <article><h3>🍛 後宅 · 🏆 演習 · ☄️ META · 🛒 商店</h3><p>自訂食物順序、演習戰力上限與保留次數、META 擇高支援、軍火商店外觀箱開關。</p></article>
+        <article><h3>🧹 船塢整理</h3><p>船塢滿了先強化再安全退役，多重保護條件。</p></article>
+        <article><h3>🌊 大型作戰</h3><p>情報每日任務、港口補給、行動力箱、隱秘／深淵海域、塞壬要塞，以及侵蝕 1–6 循環。</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section class="install">
+    <div class="wrap">
+      <h2>三步驟開始</h2>
+      <ol class="steps">
+        <li>
+          <h3>準備環境</h3>
+          <p>安裝 <a href="https://www.python.org/downloads/">Python 3.10 以上</a>（安裝時勾選 <em>Add Python to PATH</em>）。雷電模擬器：設定 → 其他設定 → ADB 偵錯，改成「開啟本地連線」，解析度用 16:9（1280×720 或 1920×1080）。</p>
+          <p class="note">強烈建議在遊戲設定中開啟「初次獲得艦船時自動鎖定」。</p>
+        </li>
+        <li>
+          <h3>下載並安裝</h3>
+          <p>下載 ZIP 解壓縮（或 <code>git clone</code>），雙擊根目錄的 <code>install.bat</code>。它會建立虛擬環境、安裝相依套件，並偵測雷電模擬器。</p>
+        </li>
+        <li>
+          <h3>啟動</h3>
+          <p>雙擊 <code>scripts\start_webui.bat</code>，瀏覽器會打開 <code>http://127.0.0.1:8765</code>。要每天自動執行：</p>
+          <pre><code>powershell -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -Times "00:20,20:00" -Tasks "all"</code></pre>
+          <p>之後更新版本雙擊 <code>scripts\update.bat</code>，不會覆蓋你的 <code>config/config.yaml</code>。</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>回報與參與</h2>
+      <div class="grid two">
+        <article><h3>遇到問題</h3><p>開一張 <a href="https://github.com/hans950501/UL0501/issues/new/choose">Issue</a>，附上 <code>logs/screenshots/</code> 裡的截圖和控制台日誌。貼上前請先遮掉指揮官名稱。</p></article>
+        <article><h3>安全問題</h3><p>可能誤花鑽石、控制台可被外部存取這類問題，請走<a href="https://github.com/hans950501/UL0501/security/advisories/new">私下回報</a>，不要開公開 Issue。</p></article>
+        <article><h3>想貢獻</h3><p>請先看<a href="https://github.com/hans950501/UL0501/blob/main/CONTRIBUTING.md">貢獻指南</a>。所有 PR 都要通過 CI，而且不能削弱零鑽石防護。</p></article>
+        <article><h3>開發進度</h3><p>目前的工作規劃在 <a href="https://github.com/hans950501/UL0501/issues/5">總規劃 #5</a>。</p></article>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>本工具只供個人學習與輔助操作研究使用。使用自動化工具可能違反遊戲服務條款，帳號風險由使用者自行承擔。本專案與遊戲營運商沒有任何關係。</p>
+    <p>MIT License · <a href="https://github.com/hans950501/UL0501">hans950501/UL0501</a></p>
+  </div>
+</footer>
+</body>
+</html>
