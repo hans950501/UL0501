@@ -1,0 +1,385 @@
+"""核心模組與進階自訂策略單元測試."""
+
+from __future__ import annotations
+
+from datetime import datetime
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from urllib.request import urlopen
+
+import numpy as np
+
+from al_bot.config import ConfigManager
+from al_bot.device.adb import ADBDevice
+from al_bot.device.ldplayer import LDPlayerController
+from al_bot.engine.runner import BotRunner
+from al_bot.engine.scheduler import DailyScheduler
+from al_bot.game.navigator import GameNavigator
+from al_bot.game.tasks.daily_hard import parse_stage_code
+from al_bot.game.tasks.daily_routine import (
+    BookCandidate,
+    choose_tactical_book,
+    extract_level_from_text,
+    score_commission_card,
+    score_guild_submission,
+)
+from al_bot.game.tasks.dock_cleanup import (
+    DockShipInfo,
+    should_abort_retire_confirm_dialog,
+    should_retire_ship,
+)
+from al_bot.game.tasks.event_shop import should_buy_event_item
+from al_bot.game.tasks.meta_assist import MetaCandidate, parse_meta_level, pick_best_meta_candidate
+from al_bot.game.tasks.pvp import PvpOpponent, choose_pvp_opponent
+from al_bot.game.tasks.research import ResearchCandidate, score_research_project
+from al_bot.vision.matcher import ScreenVision
+from al_bot.vision.ocr import OCRBox
+from al_bot.vision.text_norm import normalize_text, text_matches
+from al_bot.web.server import start_web_server
+
+
+class _FakeDevice:
+    def __init__(self) -> None:
+        self.taps: list[tuple[int, int, str]] = []
+        self.backs: int = 0
+
+    def tap(self, x, y, *, label="", **kwargs):
+        self.taps.append((int(x), int(y), label))
+        return int(x), int(y)
+
+    def press_back(self):
+        self.backs += 1
+
+    def sleep(self, sec):
+        pass
+
+
+class TestCoreModules(unittest.TestCase):
+    def test_text_norm_tw_cn_equivalence(self) -> None:
+        self.assertEqual(normalize_text("戰術研修"), normalize_text("战术研修"))
+        self.assertEqual(normalize_text("隱秘海域"), normalize_text("隐秘海域"))
+        self.assertEqual(normalize_text("自律尋敵"), normalize_text("自律寻敌"))
+        self.assertEqual(normalize_text("行動力儲備箱"), normalize_text("行动力储备箱"))
+        self.assertTrue(text_matches("点击【快速作战】进行扫荡", ("快速作戰",)))
+        self.assertTrue(text_matches("塞壬深渊海域 Lv.128", ("深淵海域",)))
+        self.assertFalse(text_matches("主線出擊", ("大型作戰",)))
+
+    def test_announcement_popup_clicks_real_x_coord(self) -> None:
+        """回歸測試：確保新版活動公告彈窗會準確點擊右上角 X (1203, 93)，不會卡在舊座標."""
+        dev = _FakeDevice()
+        vis = ScreenVision()
+        nav = GameNavigator(dev, vis, save_error_screenshots=False)  # type: ignore[arg-type]
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        fake_boxes = [
+            OCRBox("活動公告", "活动公告", 0.99, 360, 75, 450, 110),
+            OCRBox("系統公告", "系统公告", 0.99, 580, 75, 680, 110),
+            OCRBox("X", "x", 0.90, 1190, 80, 1216, 106),
+            OCRBox("今日不再顯示", "今日不再显示", 0.99, 1120, 650, 1250, 676),
+        ]
+        handled = nav.handle_common_popups(blank, boxes=fake_boxes)
+        self.assertTrue(handled)
+        self.assertEqual(len(dev.taps), 1)
+        self.assertEqual((dev.taps[0][0], dev.taps[0][1]), (1203, 93))
+
+    def test_commission_scoring_and_level_parse(self) -> None:
+        rules = {
+            "always_pick_keywords": ["高階科研", "魔方"],
+            "urgent_furniture_coin_min": 12,
+            "normal_priority": "oil",
+        }
+        sc_major, is_major = score_commission_card("高階科研自主訓練 08:00", is_urgent=False, rules=rules)
+        sc_furn, _ = score_commission_card("限時緊急委託 家具幣 18 02:00", is_urgent=True, rules=rules)
+        sc_furn_low, _ = score_commission_card("限時緊急委託 家具幣 6 02:00", is_urgent=True, rules=rules)
+        sc_oil_high, _ = score_commission_card("油田運輸 石油 180 02:00", is_urgent=False, rules=rules)
+        sc_oil_low, _ = score_commission_card("短時油田 石油 60 01:00", is_urgent=False, rules=rules)
+        sc_coin, _ = score_commission_card("商船護航 物資 500 02:00", is_urgent=False, rules=rules)
+
+        self.assertTrue(is_major)
+        self.assertGreater(sc_major, sc_furn)
+        self.assertGreater(sc_furn, sc_oil_high)
+        self.assertGreater(sc_oil_high, sc_oil_low)
+        self.assertGreater(sc_oil_low, sc_coin)
+        self.assertLess(sc_furn_low, sc_oil_high)
+
+        self.assertEqual(extract_level_from_text("Lv.125"), 125)
+        self.assertEqual(extract_level_from_text("LV 118"), 118)
+
+    def test_tactical_class_book_rules(self) -> None:
+        rules = {
+            "ur_use_rainbow_book": True,
+            "non_ur_forbid_rainbow": True,
+            "prefer_bonus_book": True,
+            "fallback_purple_bonus_before_plain_gold": True,
+        }
+        books_all = [
+            BookCandidate("rainbow", True, 100, 300, "T4彩加成"),
+            BookCandidate("gold", True, 200, 300, "T3金加成"),
+            BookCandidate("gold", False, 300, 300, "T3金無加成"),
+            BookCandidate("purple", True, 400, 300, "T2紫加成"),
+        ]
+        # 1. 彩船（UR）直接用彩色教科書
+        pick_ur = choose_tactical_book("rainbow", books_all, rules)
+        self.assertIsNotNone(pick_ur)
+        assert pick_ur is not None
+        self.assertEqual(pick_ur.tier, "rainbow")
+
+        # 2. 金船（SSR）禁止用彩色書，選金色有加成
+        pick_ssr = choose_tactical_book("gold", books_all, rules)
+        self.assertIsNotNone(pick_ssr)
+        assert pick_ssr is not None
+        self.assertEqual((pick_ssr.tier, pick_ssr.has_bonus), ("gold", True))
+
+        # 3. 金船且金色有加成用完時：不消耗無加成金書，改選紫色有加成！
+        books_no_gold_bonus = [
+            BookCandidate("rainbow", True, 100, 300, "T4彩加成"),
+            BookCandidate("gold", False, 300, 300, "T3金無加成"),
+            BookCandidate("purple", True, 400, 300, "T2紫加成"),
+        ]
+        pick_fallback = choose_tactical_book("gold", books_no_gold_bonus, rules)
+        self.assertIsNotNone(pick_fallback)
+        assert pick_fallback is not None
+        self.assertEqual((pick_fallback.tier, pick_fallback.has_bonus), ("purple", True))
+
+    def test_research_scoring_rules(self) -> None:
+        cfg = {
+            "priority_order": [
+                "rainbow_project",
+                "ur_ship",
+                "free_coin",
+                "ssr_ship",
+                "equipment_project",
+                "coin_project",
+                "cube_project",
+            ],
+            "disabled_types": ["cube_project"],
+            "ur_ship_keywords": ["埃吉爾", "普利茅斯", "決戰方案"],
+            "ssr_ship_keywords": ["定向", "安克雷奇", "柴郡"],
+        }
+        c_rainbow = ResearchCandidate(0, "UL-001 彩項目 0.5小時", "rainbow", 150, 300)
+        c_ur = ResearchCandidate(1, "D-312 埃吉爾 物資 5000", "gold", 400, 300)
+        c_free = ResearchCandidate(2, "G-101 免費 基礎研究 資金募集", "blue", 650, 300)
+        c_ssr = ResearchCandidate(3, "D-205 定向 安克雷奇 物資 3000", "purple", 750, 300)
+        c_cube = ResearchCandidate(4, "H-205 心智魔方 3", "purple", 900, 300)
+
+        s_rainbow = score_research_project(c_rainbow, cfg)
+        s_ur = score_research_project(c_ur, cfg)
+        s_free = score_research_project(c_free, cfg)
+        s_ssr = score_research_project(c_ssr, cfg)
+        s_cube = score_research_project(c_cube, cfg)
+
+        self.assertGreater(s_rainbow, s_ur)
+        self.assertGreater(s_ur, s_free)
+        self.assertGreater(s_free, s_ssr)
+        self.assertLess(s_cube, 0)
+
+    def test_guild_whitelist_and_blacklist(self) -> None:
+        prio = ["物資", "食物", "防空砲強化部件T2", "主砲強化部件T2"]
+        black = ["石油", "主砲強化部件T3", "防空砲強化部件T3"]
+        # 細分部位與等級：主砲T3禁止，但主砲T2允許！
+        self.assertIsNone(score_guild_submission("提交 主砲強化部件 T3 x6", prio, black))
+        self.assertIsNone(score_guild_submission("提交 防空強化部件 T3 x6", prio, black))
+        self.assertIsNone(score_guild_submission("捐獻 石油 300", prio, black))
+
+        s_coin = score_guild_submission("提交 物資 1500", prio, black)
+        s_food = score_guild_submission("提交 魚雷天婦羅 x3", prio, black)
+        s_aa2 = score_guild_submission("提交 防空砲強化部件 T2 x6", prio, black)
+        s_gun2 = score_guild_submission("提交 主砲強化部件 T2 x6", prio, black)
+        self.assertIsNotNone(s_coin)
+        self.assertIsNotNone(s_food)
+        self.assertIsNotNone(s_aa2)
+        self.assertIsNotNone(s_gun2)
+        assert s_coin is not None and s_food is not None and s_aa2 is not None and s_gun2 is not None
+        self.assertGreater(s_coin, s_food)
+        self.assertGreater(s_food, s_aa2)
+        self.assertGreater(s_aa2, s_gun2)
+
+    def test_hard_pvp_meta_and_event_shop_rules(self) -> None:
+        self.assertEqual(parse_stage_code("13-4"), (13, "13-4"))
+        self.assertEqual(parse_stage_code("11-4"), (11, "11-4"))
+
+        ops = [
+            PvpOpponent(0, 32000, 2000, 200, 340),
+            PvpOpponent(1, 24000, 1800, 500, 340),
+            PvpOpponent(2, 27000, 2100, 800, 340),
+        ]
+        pick_low = choose_pvp_opponent(ops, {"max_enemy_power": 30000, "opponent_strategy": "lowest_power"})
+        self.assertIsNotNone(pick_low)
+        assert pick_low is not None
+        self.assertEqual(pick_low.slot, 1)
+
+        # META 支援：遇 Lv.15 秒選；初期只有 Lv.1/3/5 不設下限，直接選當下最高 Lv.5！
+        self.assertEqual(parse_meta_level("Lv.15 餘燼"), 15)
+        best15, instant15 = pick_best_meta_candidate(
+            [MetaCandidate(5, "Lv.5", 300, 200), MetaCandidate(15, "Lv.15", 300, 300)]
+        )
+        self.assertTrue(instant15)
+        assert best15 is not None
+        self.assertEqual(best15.level, 15)
+
+        best5, instant5 = pick_best_meta_candidate(
+            [MetaCandidate(1, "Lv.1", 300, 150), MetaCandidate(3, "Lv.3", 300, 220), MetaCandidate(5, "Lv.5", 300, 300)]
+        )
+        self.assertFalse(instant5)
+        assert best5 is not None
+        self.assertEqual(best5.level, 5)
+
+        # 普通補給商店（軍火）外觀裝備箱開關 + 避開鑽石商品
+        shop_off = {"buy_appearance_box": False, "avoid_gem_items": True, "buy_keywords": ["心智魔方"]}
+        shop_on = {"buy_appearance_box": True, "avoid_gem_items": True, "buy_keywords": ["心智魔方"]}
+        self.assertFalse(should_buy_event_item("外觀裝備箱 物資 7000", shop_off))
+        self.assertTrue(should_buy_event_item("外觀裝備箱 物資 7000", shop_on))
+        self.assertFalse(should_buy_event_item("外觀裝備箱 鑽石 200", shop_on))
+        self.assertTrue(should_buy_event_item("心智魔方 物資 2000", shop_off))
+        self.assertFalse(should_buy_event_item("外觀裝備箱 已售罄", shop_on))
+
+    def test_dock_cleanup_keep_rules_and_safety_brake(self) -> None:
+        keep_rules = {
+            "keep_locked": True,
+            "keep_bulin_ur": True,
+            "keep_bulin_ssr": True,
+            "keep_bulin_sr": True,
+            "keep_rarity_ur": True,
+            "keep_rarity_ssr": True,
+            "keep_rarity_sr": False,
+            "keep_rarity_r": False,
+            "keep_meta": True,
+            "keep_level_min": 2,
+            "keep_keywords": ["獨角獸"],
+        }
+        # 1. 已鎖定 -> 絕不退役
+        ok, _ = should_retire_ship(DockShipInfo("卡辛 Lv.1", "common", 1, True, 150, 250), keep_rules)
+        self.assertFalse(ok)
+        # 2. 彩/金/紫布里（即使 keep_rarity_sr=False，紫布里仍受專屬保護！）
+        for name, rar in [
+            ("特裝型布里MKIII Lv.1", "rainbow"),
+            ("試作型布里MKII Lv.1", "gold"),
+            ("泛用型布里 Lv.1", "purple"),
+        ]:
+            ok, _ = should_retire_ship(DockShipInfo(name, rar, 1, False, 150, 250), keep_rules)
+            self.assertFalse(ok, f"{name} 應受布里保護不退役")
+        # 3. 金船 / 彩船 / META / 自訂船名 / Lv.2以上 / 未知稀有度 -> 絕不退役
+        for ship in [
+            DockShipInfo("企業 Lv.1", "gold", 1, False, 150, 250),
+            DockShipInfo("武藏 Lv.1", "rainbow", 1, False, 150, 250),
+            DockShipInfo("海倫娜META Lv.1", "purple", 1, False, 150, 250),
+            DockShipInfo("獨角獸 Lv.1", "purple", 1, False, 150, 250),
+            DockShipInfo("白露 Lv.5", "blue", 5, False, 150, 250),
+            DockShipInfo("不明船 Lv.1", "unknown", 1, False, 150, 250),
+        ]:
+            ok, _ = should_retire_ship(ship, keep_rules)
+            self.assertFalse(ok, f"{ship.name} 不應被退役")
+
+        # 4. 未鎖定 Lv.1 白船 / 藍船 / 一般紫船（當 keep_rarity_sr=False）-> 允許退役
+        for ship in [
+            DockShipInfo("卡辛 Lv.1", "common", 1, False, 150, 250),
+            DockShipInfo("波特蘭 Lv.1", "blue", 1, False, 150, 250),
+            DockShipInfo("拉菲 Lv.1", "purple", 1, False, 150, 250),
+        ]:
+            ok, _ = should_retire_ship(ship, keep_rules)
+            self.assertTrue(ok, f"{ship.name} 應允許安全退役")
+
+        # 5. 二次確認彈窗緊急煞車
+        self.assertTrue(should_abort_retire_confirm_dialog("包含超稀有艦船，是否確定退役？", keep_rules))
+        self.assertFalse(should_abort_retire_confirm_dialog("確認退役這 6 艘艦船？", keep_rules))
+
+    def test_config_auto_backup_preserves_user_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.yaml"
+            mgr = ConfigManager(cfg_path)
+            mgr.update({"daily_hard": {"target_stage": "13-4"}})
+            mgr.update({"event_shop": {"buy_appearance_box": True}})
+            backups = list((Path(tmp) / "backups").glob("config_*.yaml"))
+            self.assertGreaterEqual(len(backups), 1)
+            mgr2 = ConfigManager(cfg_path)
+            self.assertEqual(mgr2.get("daily_hard", "target_stage"), "13-4")
+            self.assertTrue(mgr2.get("event_shop", "buy_appearance_box"))
+            self.assertEqual(mgr2.get("dock_cleanup", "mode"), "auto_clean")
+
+    def test_adb_coordinate_scaling(self) -> None:
+        ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")
+        dev = ADBDevice(ld, instance_index=0)
+        dev.screen_width = 1920
+        dev.screen_height = 1080
+        self.assertEqual(dev.scale_point(640, 360), (960, 540))
+        self.assertEqual(dev.scale_point(1280, 720), (1919, 1079))
+
+    def test_config_deep_merge_and_save(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.yaml"
+            mgr = ConfigManager(cfg_path)
+            self.assertTrue(cfg_path.exists())
+            mgr.update({"opsi": {"safe_zone_corrosion": 3}, "daily_hard": {"target_stage": "13-4"}})
+            mgr2 = ConfigManager(cfg_path)
+            self.assertEqual(mgr2.get("opsi", "safe_zone_corrosion"), 3)
+            self.assertEqual(mgr2.get("daily_hard", "target_stage"), "13-4")
+            self.assertIn("rainbow_project", mgr2.get("research", "priority_order"))
+
+    def test_template_crop_and_match_chinese_path(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="碧藍測試_") as tmp:
+            vision = ScreenVision(templates_dir=Path(tmp))
+            rng = np.random.default_rng(42)
+            canvas = rng.integers(0, 255, size=(720, 1280, 3), dtype=np.uint8)
+            saved = vision.save_template_crop(canvas, "test_btn", 300, 200, 380, 250)
+            self.assertTrue(saved.exists())
+            matched = vision.match_template(canvas, "test_btn", threshold=0.95)
+            self.assertIsNotNone(matched)
+            assert matched is not None
+            self.assertEqual((matched.cx, matched.cy), (340, 225))
+
+    def test_scheduler_next_run_and_slots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = ConfigManager(Path(tmp) / "config.yaml")
+            mgr.update(
+                {
+                    "schedule": {
+                        "enabled": True,
+                        "daily_times": ["00:20", "12:30", "20:00"],
+                        "opsi_times": ["00:20", "20:00"],
+                    }
+                }
+            )
+            runner = BotRunner(mgr)
+            sched = DailyScheduler(mgr, runner)
+
+            info = sched.get_next_run_info(now=datetime(2026, 12, 20, 10, 0, 0))
+            self.assertEqual(info["next_run"], "2026-12-20 12:30")
+            slots_1230 = sched.compute_tasks_for_slot("12:30")
+            self.assertIn("research", slots_1230)
+            self.assertIn("daily_hard", slots_1230)
+            self.assertIn("pvp", slots_1230)
+            self.assertNotIn("opsi", slots_1230)
+            self.assertIn("opsi", sched.compute_tasks_for_slot("20:00"))
+
+    def test_web_server_api_smoke(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = ConfigManager(Path(tmp) / "config.yaml")
+            runner = BotRunner(mgr)
+            sched = DailyScheduler(mgr, runner)
+            server = start_web_server(mgr, runner, sched, host="127.0.0.1", port=0)
+            port = server.server_address[1]
+            t = threading.Thread(target=server.serve_forever, daemon=True)
+            t.start()
+            try:
+                with urlopen(f"http://127.0.0.1:{port}/") as resp:
+                    self.assertEqual(resp.status, 200)
+                    html = resp.read().decode("utf-8")
+                    self.assertIn("進階自訂規則", html)
+
+                with urlopen(f"http://127.0.0.1:{port}/api/config") as resp:
+                    cfg = json.loads(resp.read().decode("utf-8"))
+                    self.assertIn("research", cfg)
+                    self.assertIn("meta_assist", cfg)
+                    self.assertIn("event_shop", cfg)
+                    self.assertIn("_meta", cfg)
+                    self.assertIn("主砲強化部件T3", cfg["_meta"]["guild_items"])
+                    self.assertIn("食物", cfg["_meta"]["guild_items"])
+            finally:
+                server.shutdown()
+                server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

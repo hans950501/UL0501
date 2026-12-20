@@ -1,0 +1,212 @@
+# =====================================================================
+# 碧藍航線繁中服自動代打工具 — 預設設定檔範本
+# 首次啟動會自動複製為 config/config.yaml；
+# 後續透過 git pull / update.bat 更新程式不會覆蓋您的個人設定。
+# =====================================================================
+
+emulator:
+  # 留空或填您的雷電模擬器安裝目錄（程式會自動掃描 C/D/E 槽常見雷電 9/14 目錄）
+  ldplayer_dir: ''
+  instance_index: 0
+  adb_serial: ''
+  auto_launch: true
+  auto_close_after_run: false
+  boot_timeout_sec: 120
+  package_name: 'com.hkmanjuu.azurlane.gp'
+  auto_start_game: true
+
+runtime:
+  action_delay_min: 0.45
+  action_delay_max: 0.95
+  click_jitter_px: 5
+  screenshot_interval_sec: 1.2
+  ocr_confidence: 0.55
+  template_threshold: 0.80
+  save_error_screenshots: true
+  stop_on_dock_full: true
+  low_cpu_sleep_sec: 1.5
+
+schedule:
+  enabled: true
+  daily_times:
+    - '00:20'
+    - '12:30'
+    - '20:00'
+  run_daily_raids: true
+  run_daily_routine: true
+  run_daily_hard: true
+  run_research: true
+  run_pvp: true
+  run_meta_assist: true
+  run_event_shop: true
+  run_opsi: true
+  opsi_times:
+    - '00:20'
+    - '20:00'
+
+daily_raids:
+  enabled: true
+  use_quick_battle: true
+  targets:
+    tactical_training: true
+    escort_mission: true
+    maritime_attack: true
+    fierce_assault: true
+    supply_line_disruption: true
+  max_attempts_per_raid: 3
+
+daily_hard:
+  enabled: true
+  target_stage: '12-4'
+  max_runs: 3
+  use_clearing_mode: true
+
+daily_routine:
+  enabled: true
+  commission: true
+  commission_rules:
+    always_pick_keywords:
+      - '高階科研'
+      - '高階'
+      - '魔方'
+      - '鑽石'
+    major_use_last_fleet: true
+    major_swap_max_level: 125
+    urgent_furniture_coin_min: 12
+    normal_priority: 'oil'
+  tactical_class: true
+  tactical_rules:
+    ur_use_rainbow_book: true
+    non_ur_forbid_rainbow: true
+    prefer_bonus_book: true
+    fallback_purple_bonus_before_plain_gold: true
+    auto_pick_next_ship: true
+  dorm: true
+  dorm_food_clicks: 5
+  dorm_food_priority:
+    - '海軍咖哩'
+    - '皇家料理'
+    - '滿漢全席'
+    - '氧氣可樂'
+    - '魚雷天婦羅'
+  guild: true
+  guild_rules:
+    submit_priority:
+      - '物資'
+      - '食物'
+      - '通用強化部件T1'
+      - '主砲強化部件T1'
+      - '魚雷強化部件T1'
+      - '防空砲強化部件T1'
+      - '艦載機強化部件T1'
+      - '通用強化部件T2'
+      - '主砲強化部件T2'
+      - '魚雷強化部件T2'
+      - '防空砲強化部件T2'
+      - '艦載機強化部件T2'
+      - '驅逐改造圖紙T1'
+      - '巡洋改造圖紙T1'
+      - '戰列改造圖紙T1'
+      - '航母改造圖紙T1'
+      - '驅逐改造圖紙T2'
+      - '巡洋改造圖紙T2'
+      - '戰列改造圖紙T2'
+      - '航母改造圖紙T2'
+      - '科技箱T1'
+      - '科技箱T2'
+    submit_blacklist:
+      - '石油'
+      - '心智魔方'
+      - '通用強化部件T3'
+      - '主砲強化部件T3'
+      - '魚雷強化部件T3'
+      - '防空砲強化部件T3'
+      - '艦載機強化部件T3'
+      - '科技箱T3'
+    do_guild_operation: true
+  missions: true
+  mail: true
+
+research:
+  enabled: true
+  priority_order:
+    - 'rainbow_project'
+    - 'ur_ship'
+    - 'free_coin'
+    - 'ssr_ship'
+    - 'equipment_project'
+    - 'coin_project'
+    - 'cube_project'
+  disabled_types:
+    - 'cube_project'
+  use_free_refresh: true
+
+pvp:
+  enabled: true
+  reserve_attempts: 0
+  opponent_strategy: 'lowest_power'
+  max_enemy_power: 30000
+  allow_refresh_opponents: true
+  max_refreshes: 3
+
+meta_assist:
+  enabled: true
+  max_assists_per_run: 3
+  instant_pick_level: 15
+  wait_window_sec: 20
+  refresh_interval_sec: 3.0
+  also_clear_own_beacon: false
+
+event_shop:
+  enabled: true
+  buy_appearance_box: false
+  buy_keywords:
+    - '心智魔方'
+    - '教科書'
+    - '心智單元'
+  appearance_box_keywords:
+    - '外觀裝備箱'
+    - '外觀科技箱'
+    - '外觀箱'
+    - '裝備外觀箱'
+  avoid_gem_items: true
+  max_purchases: 10
+
+dock_cleanup:
+  mode: 'auto_clean'
+  max_cleanups_per_run: 3
+  enhance_common_first: true
+  max_enhance_ships: 5
+  retire_after_enhance: true
+  max_retire_batches: 3
+  keep_rules:
+    keep_locked: true
+    keep_bulin_ur: true
+    keep_bulin_ssr: true
+    keep_bulin_sr: true
+    keep_rarity_ur: true
+    keep_rarity_ssr: true
+    keep_rarity_sr: false
+    keep_rarity_r: false
+    keep_meta: true
+    keep_level_min: 2
+    keep_keywords: []
+
+opsi:
+  enabled: true
+  max_runtime_minutes: 45
+  fleet_index: 1
+  auto_use_ap_box: true
+  ap_box_min_reserve: 0
+  port_missions: true
+  clear_obscure_zones: true
+  clear_abyssal_zones: true
+  clear_stronghold: true
+  farm_safe_zone: true
+  safe_zone_corrosion: 5
+  safe_zone_max_loops: 10
+  auto_repair_at_port: true
+
+web:
+  host: '127.0.0.1'
+  port: 8765

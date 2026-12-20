@@ -1,0 +1,1301 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>碧藍航線自動代打控制台（繁中服 / 雷電模擬器）</title>
+<style>
+  :root {
+    --bg: #0b1324;
+    --panel: #121e36;
+    --panel-alt: #182744;
+    --border: #253a63;
+    --accent: #38bdf8;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --danger: #f87171;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Microsoft JhengHei", "Segoe UI", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 24px;
+    background: linear-gradient(90deg, #0f1b33, #17274a);
+    border-bottom: 1px solid var(--border);
+  }
+  header h1 {
+    margin: 0;
+    font-size: 18px;
+    letter-spacing: 0.5px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .badge {
+    font-size: 12px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-weight: 600;
+    background: #1e3a5f;
+    color: var(--accent);
+  }
+  .badge.running { background: rgba(52, 211, 153, 0.18); color: var(--ok); }
+  .badge.error { background: rgba(248, 113, 113, 0.18); color: var(--danger); }
+  .badge.stopping { background: rgba(251, 191, 36, 0.2); color: var(--warn); }
+
+  nav {
+    display: flex;
+    gap: 6px;
+    padding: 10px 24px 0;
+    border-bottom: 1px solid var(--border);
+    background: #0e182d;
+    flex-wrap: wrap;
+  }
+  nav button {
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    padding: 10px 16px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 600;
+    border-bottom: 2px solid transparent;
+    transition: all 0.15s;
+  }
+  nav button.active { color: var(--accent); border-bottom-color: var(--accent); }
+  nav button:hover { color: var(--text); }
+
+  main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 48px; }
+  .tab { display: none; }
+  .tab.active { display: block; }
+
+  .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 18px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 16px; margin-bottom: 18px; }
+  .span-2 { grid-column: 1 / -1; }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px;
+  }
+  .card h2 {
+    margin: 0 0 12px;
+    font-size: 15px;
+    color: var(--accent);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .card h3 {
+    margin: 12px 0 8px;
+    font-size: 13.5px;
+    color: #cbd5e1;
+  }
+  .stat-val { font-size: 20px; font-weight: 700; margin-top: 4px; }
+  .muted { color: var(--muted); font-size: 12.5px; }
+
+  .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  button.btn {
+    border: 1px solid var(--border);
+    background: var(--panel-alt);
+    color: var(--text);
+    padding: 8px 14px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 13.5px;
+    font-weight: 600;
+    transition: transform 0.08s, background 0.15s;
+  }
+  button.btn:hover { background: #22355c; }
+  button.btn:active { transform: scale(0.98); }
+  button.btn.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  button.btn.primary:hover { background: #0369a1; }
+  button.btn.success { background: #059669; border-color: #34d399; color: #fff; }
+  button.btn.success:hover { background: #047857; }
+  button.btn.danger { background: #b91c1c; border-color: #f87171; color: #fff; }
+  button.btn.danger:hover { background: #991b1b; }
+  button.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .log-box {
+    background: #070d1a;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    height: 320px;
+    overflow-y: auto;
+    padding: 10px 12px;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 12.5px;
+  }
+  .log-line { margin-bottom: 4px; word-break: break-all; }
+  .log-line .t { color: #64748b; margin-right: 6px; }
+  .log-line.WARNING { color: var(--warn); }
+  .log-line.ERROR { color: var(--danger); }
+  .log-line.INFO { color: #cbd5e1; }
+
+  .form-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 0;
+    border-bottom: 1px solid rgba(37, 58, 99, 0.5);
+    gap: 12px;
+  }
+  .form-row:last-child { border-bottom: none; }
+  .form-row label { font-size: 13.5px; }
+  .form-row input[type="text"],
+  .form-row input[type="number"],
+  .form-row select {
+    background: #0b1324;
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 6px 10px;
+    border-radius: 6px;
+    width: 225px;
+    font-size: 13px;
+  }
+  .form-row input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  /* 可上下拖曳排序清單樣式 */
+  .sortable-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 8px;
+    max-height: 340px;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+  .sortable-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    background: #0d172c;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    cursor: grab;
+    transition: background 0.12s, border-color 0.12s, opacity 0.12s;
+    user-select: none;
+  }
+  .sortable-item:hover { background: #162544; border-color: #3b5998; }
+  .sortable-item.dragging { opacity: 0.4; border-style: dashed; }
+  .sortable-item.drag-over { border-top: 2px solid var(--accent); background: #182c52; }
+  .sortable-item.disabled-row { opacity: 0.52; }
+  .sortable-left { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+  .drag-handle { color: var(--muted); font-size: 15px; cursor: grab; padding: 0 2px; }
+  .rank-pill {
+    min-width: 26px;
+    text-align: center;
+    font-size: 11.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: #1e3a5f;
+    color: var(--accent);
+  }
+  .move-btns { display: flex; gap: 4px; }
+  .move-btn {
+    background: #182744;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    border-radius: 5px;
+    padding: 2px 7px;
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .move-btn:hover { color: #fff; border-color: var(--accent); }
+
+  /* 大艦隊黑名單勾選 Chip Grid */
+  .chip-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 7px;
+    margin-top: 8px;
+  }
+  .chip-check {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 9px;
+    background: #0d172c;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    font-size: 12.5px;
+    cursor: pointer;
+    user-select: none;
+    transition: all 0.12s;
+  }
+  .chip-check:hover { border-color: #4768a8; }
+  .chip-check.blacklisted {
+    background: rgba(185, 28, 28, 0.22);
+    border-color: rgba(248, 113, 113, 0.65);
+    color: #fecaca;
+  }
+  .chip-check input { accent-color: var(--danger); cursor: pointer; }
+
+  .guild-split {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 18px;
+  }
+  @media (max-width: 900px) {
+    .guild-split { grid-template-columns: 1fr; }
+  }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+  th { color: var(--muted); font-weight: 600; }
+
+  .canvas-wrap {
+    position: relative;
+    display: inline-block;
+    max-width: 100%;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: #000;
+    user-select: none;
+  }
+  #previewCanvas { display: block; max-width: 100%; height: auto; cursor: crosshair; }
+
+  .sticky-save {
+    position: sticky;
+    top: 8px;
+    z-index: 20;
+    background: rgba(15, 27, 51, 0.94);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 16px;
+    margin-bottom: 16px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    backdrop-filter: blur(6px);
+  }
+
+  .toast {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    background: #1e293b;
+    border: 1px solid var(--accent);
+    color: #fff;
+    padding: 10px 16px;
+    border-radius: 8px;
+    font-size: 14px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s;
+    z-index: 999;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>⚓ 碧藍航線自動代打控制台 <span class="badge">繁中服 · 雷電模擬器</span></h1>
+  <div>狀態：<span id="stateBadge" class="badge">載入中...</span></div>
+</header>
+
+<nav>
+  <button class="active" onclick="switchTab('dashboard', this)">總覽與即時操作</button>
+  <button onclick="switchTab('settings', this)">基礎與排程設定</button>
+  <button onclick="switchTab('custom', this)">進階自訂規則（拖曳排序 / 黑白名單）</button>
+  <button onclick="switchTab('calibrate', this)">畫面預覽與範本採樣</button>
+</nav>
+
+<main>
+  <!-- Tab 1: Dashboard -->
+  <section id="tab-dashboard" class="tab active">
+    <div class="grid-3">
+      <div class="card">
+        <h2>執行引擎狀態</h2>
+        <div class="stat-val" id="curTask">待機中</div>
+        <div class="muted" id="lastRunInfo">尚未執行</div>
+      </div>
+      <div class="card">
+        <h2>每日自動排程</h2>
+        <div class="stat-val" id="nextRunVal">--</div>
+        <div class="muted" id="scheduleTimes">讀取中...</div>
+      </div>
+      <div class="card">
+        <h2>已自訂按鈕範本</h2>
+        <div class="stat-val" id="templateCount">0 個</div>
+        <div class="muted">預設 OCR 辨識，可於校準頁補充純圖示範本</div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom: 18px;">
+      <h2>快速啟動代打（可單獨執行任一模組）</h2>
+      <div class="btn-row">
+        <button class="btn primary run-btn" onclick="runTasks(['all'])">▶ 一鍵全自動</button>
+        <button class="btn success run-btn" onclick="runTasks(['daily'])">📋 全部每日任務</button>
+        <button class="btn run-btn" onclick="runTasks(['daily_raids'])">⚔️ 每日挑戰</button>
+        <button class="btn run-btn" onclick="runTasks(['daily_hard'])">🔥 每日困難關卡</button>
+        <button class="btn run-btn" onclick="runTasks(['daily_routine'])">🏠 每日例行（委託/學院/後宅/大艦隊）</button>
+        <button class="btn run-btn" onclick="runTasks(['research'])">🧪 軍部研究室</button>
+        <button class="btn run-btn" onclick="runTasks(['pvp'])">🏆 演習</button>
+        <button class="btn run-btn" onclick="runTasks(['meta_assist'])">☄️ 世界頻道 META</button>
+        <button class="btn run-btn" onclick="runTasks(['event_shop'])">🛒 普通補給商店（軍火/外觀箱）</button>
+        <button class="btn run-btn" onclick="runTasks(['dock_cleanup'])">🧹 整理船塢（強化+退役）</button>
+        <button class="btn run-btn" onclick="runTasks(['opsi'])">🌊 大型作戰</button>
+        <button class="btn danger" id="btnStop" onclick="stopRun()" disabled>⏹ 安全停止</button>
+      </div>
+      <div id="resultsBox" style="margin-top: 14px;"></div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>雷電模擬器多開偵測 <span class="muted" id="ldDirLabel"></span></h2>
+        <table>
+          <thead><tr><th>編號</th><th>名稱</th><th>狀態</th><th>解析度</th><th>ADB 序號</th></tr></thead>
+          <tbody id="ldInstancesBody"><tr><td colspan="5" class="muted">偵測中...</td></tr></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>
+          即時執行日誌
+          <button class="btn" style="padding:4px 10px;font-size:12px;" onclick="clearLogs()">清空</button>
+        </h2>
+        <div class="log-box" id="logBox"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 2: Basic & Schedule Settings -->
+  <section id="tab-settings" class="tab">
+    <div class="sticky-save">
+      <div class="muted">修改後請點擊右側「儲存設定」，將立即寫入 <code>config/config.yaml</code>。</div>
+      <button class="btn primary" onclick="saveConfig()">💾 儲存全部設定</button>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>🖥️ 雷電模擬器與省資源設定</h2>
+        <div class="form-row"><label>雷電模擬器目錄</label><input type="text" id="cfg_ldplayer_dir"></div>
+        <div class="form-row"><label>模擬器實例編號 (0=首個)</label><input type="number" id="cfg_instance_index" min="0"></div>
+        <div class="form-row"><label>指定 ADB 序號 (留空自動)</label><input type="text" id="cfg_adb_serial"></div>
+        <div class="form-row"><label>執行前自動啟動模擬器</label><input type="checkbox" id="cfg_auto_launch"></div>
+        <div class="form-row"><label>完成後自動關閉模擬器省資源</label><input type="checkbox" id="cfg_auto_close_after_run"></div>
+        <div class="form-row"><label>自動啟動碧藍航線 App</label><input type="checkbox" id="cfg_auto_start_game"></div>
+        <div class="form-row"><label>船塢已滿時安全中止戰鬥</label><input type="checkbox" id="cfg_stop_on_dock_full"></div>
+        <div class="form-row"><label>戰鬥等待省電休眠間隔 (秒)</label><input type="number" step="0.5" min="0.5" id="cfg_low_cpu_sleep_sec"></div>
+      </div>
+
+      <div class="card">
+        <h2>⏰ 每日自動排程</h2>
+        <div class="form-row"><label>啟用內建背景排程</label><input type="checkbox" id="cfg_sched_enabled"></div>
+        <div class="form-row"><label>每日觸發時間 (逗號分隔)</label><input type="text" id="cfg_daily_times" placeholder="00:20, 12:30, 20:00"></div>
+        <div class="form-row"><label>大世界專屬時段 (留空皆跑)</label><input type="text" id="cfg_opsi_times" placeholder="00:20, 20:00"></div>
+        <div class="form-row"><label>包含：每日挑戰 / 困難關卡</label><span><input type="checkbox" id="cfg_sched_raids"> / <input type="checkbox" id="cfg_sched_hard"></span></div>
+        <div class="form-row"><label>包含：每日例行 / 軍部研究室</label><span><input type="checkbox" id="cfg_sched_routine"> / <input type="checkbox" id="cfg_sched_research"></span></div>
+        <div class="form-row"><label>包含：演習 / 世界頻道 META</label><span><input type="checkbox" id="cfg_sched_pvp"> / <input type="checkbox" id="cfg_sched_meta"></span></div>
+        <div class="form-row"><label>包含：普通補給商店 / 大型作戰</label><span><input type="checkbox" id="cfg_sched_event_shop"> / <input type="checkbox" id="cfg_sched_opsi"></span></div>
+      </div>
+
+      <div class="card">
+        <h2>⚔️ 每日挑戰副本開關</h2>
+        <div class="form-row"><label>啟用每日挑戰副本</label><input type="checkbox" id="cfg_raids_enabled"></div>
+        <div class="form-row"><label>優先使用「快速作戰」一鍵掃蕩</label><input type="checkbox" id="cfg_use_quick_battle"></div>
+        <div class="form-row"><label>戰術研修 / 商船護送 / 海域突進</label>
+          <span>
+            <input type="checkbox" id="cfg_raid_tactical">
+            <input type="checkbox" id="cfg_raid_escort">
+            <input type="checkbox" id="cfg_raid_maritime">
+          </span>
+        </div>
+        <div class="form-row"><label>斬首行動 / 破交作戰</label>
+          <span>
+            <input type="checkbox" id="cfg_raid_fierce">
+            <input type="checkbox" id="cfg_raid_supply">
+          </span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>🌊 大型作戰（大世界）設定</h2>
+        <div class="form-row"><label>啟用大型作戰代打</label><input type="checkbox" id="cfg_opsi_enabled"></div>
+        <div class="form-row"><label>單次最長執行時間 (分鐘)</label><input type="number" id="cfg_opsi_max_min" min="5" max="180"></div>
+        <div class="form-row"><label>行動力不足自動使用儲備箱</label><input type="checkbox" id="cfg_opsi_ap_box"></div>
+        <div class="form-row"><label>情報每日任務 &amp; 港口補給購買</label><input type="checkbox" id="cfg_opsi_port"></div>
+        <div class="form-row"><label>清理「隱秘海域」（座標記錄儀）</label><input type="checkbox" id="cfg_opsi_obscure"></div>
+        <div class="form-row"><label>清理「深淵海域」（塞壬深淵座標）</label><input type="checkbox" id="cfg_opsi_abyssal"></div>
+        <div class="form-row"><label>清理「塞壬要塞」（大型據點）</label><input type="checkbox" id="cfg_opsi_stronghold"></div>
+        <div class="form-row"><label>自動循環刷安全海域</label><input type="checkbox" id="cfg_opsi_safe"></div>
+        <div class="form-row"><label>安全海域目標侵蝕等級 (1~6)</label><input type="number" id="cfg_opsi_corrosion" min="1" max="6"></div>
+        <div class="form-row"><label>安全海域單次最大循環輪數</label><input type="number" id="cfg_opsi_loops" min="1" max="50"></div>
+        <div class="form-row"><label>戰損時嘗試艦隊指令休整</label><input type="checkbox" id="cfg_opsi_repair"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 3: Custom Strategy Rules -->
+  <section id="tab-custom" class="tab">
+    <div class="sticky-save">
+      <div class="muted">拖曳排序或勾選黑白名單後，記得點擊右側按鈕儲存生效。</div>
+      <button class="btn primary" onclick="saveConfig()">💾 儲存進階策略</button>
+    </div>
+
+    <div class="grid-2">
+      <!-- 1. 軍部研究室（科研）可拖曳排序 -->
+      <div class="card">
+        <h2>🧪 軍部研究室（科研）拖曳優先順序</h2>
+        <div class="form-row"><label>啟用軍部研究室</label><input type="checkbox" id="cfg_res_enabled"></div>
+        <div class="form-row"><label>無前排理想項目時使用每日免費刷新</label><input type="checkbox" id="cfg_res_refresh"></div>
+        <div class="muted" style="margin-top:6px;">
+          ↕ 直接用滑鼠上下拖曳（或按 ▲▼）排定優先執行順序；取消勾選即排除不選（例如預設不消耗心智魔方）。
+        </div>
+        <div id="researchSortable" class="sortable-list"></div>
+      </div>
+
+      <!-- 2. 軍事委託 -->
+      <div class="card">
+        <h2>📨 軍事委託選取與 125 等自動換人</h2>
+        <div class="form-row"><label>啟用委託收發</label><input type="checkbox" id="cfg_commission"></div>
+        <div class="form-row"><label>必刷關鍵字 (逗號分隔)</label><input type="text" id="cfg_comm_always_kws" placeholder="高階科研, 高階, 魔方, 鑽石"></div>
+        <div class="form-row"><label>高階科研優先沿用「上次隊伍」</label><input type="checkbox" id="cfg_comm_use_last"></div>
+        <div class="form-row"><label>隊伍有人達此等級自動換人 (0=不換)</label><input type="number" id="cfg_comm_swap_lv" min="0" max="125"></div>
+        <div class="form-row"><label>限時家具幣優先門檻 (例如 12+)</label><input type="number" id="cfg_comm_furn_min" min="1" max="200"></div>
+        <div class="form-row">
+          <label>其他一般委託優先順序</label>
+          <select id="cfg_comm_priority">
+            <option value="oil">石油最多優先</option>
+            <option value="coin">物資最多優先</option>
+            <option value="cube">心智魔方優先</option>
+            <option value="short">短時委託優先</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- 3. 大艦隊後勤：黑名單勾選自動連動隱藏白名單 + 白名單拖曳排序 -->
+      <div class="card span-2">
+        <h2>🛡️ 大艦隊後勤提交規則（黑名單勾選自動從白名單隱藏 ＋ 白名單拖曳排序）</h2>
+        <div style="display:flex; gap:24px; flex-wrap:wrap; border-bottom:1px solid var(--border); padding-bottom:10px; margin-bottom:10px;">
+          <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer;">
+            <input type="checkbox" id="cfg_guild" style="width:17px;height:17px;accent-color:var(--accent);"> 啟用大艦隊後勤與作戰
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer;">
+            <input type="checkbox" id="cfg_missions" style="width:17px;height:17px;accent-color:var(--accent);"> 同時執行：任務一鍵領獎
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer;">
+            <input type="checkbox" id="cfg_mail" style="width:17px;height:17px;accent-color:var(--accent);"> 同時執行：郵件紅點領取
+          </label>
+        </div>
+
+        <div class="guild-split">
+          <div>
+            <h3>🚫 黑名單（勾選＝絕對不提交，勾選後自動從右側白名單消失）</h3>
+            <div class="muted">所有強化部件依部位與 T3/T2/T1 各自獨立標記；後宅食物統一標記為「食物」。</div>
+            <div id="guildBlacklistGrid" class="chip-grid"></div>
+          </div>
+          <div>
+            <h3>✅ 白名單優先提交順序（↕ 上下拖曳或按 ▲▼ 排序）</h3>
+            <div class="muted">僅顯示未被加入黑名單的允許提交項目，越靠上越優先提交。</div>
+            <div id="guildWhitelistSortable" class="sortable-list" style="max-height: 410px;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. 戰術學院 & 後宅 -->
+      <div class="card">
+        <h2>📚 戰術學院選書與自動換船 ＆ 🍛 後宅餵食</h2>
+        <div class="form-row"><label>啟用戰術學院</label><input type="checkbox" id="cfg_tactical_class"></div>
+        <div class="form-row"><label>彩船（UR）直接使用彩色教科書</label><input type="checkbox" id="cfg_tac_ur_rainbow"></div>
+        <div class="form-row"><label>金色（SSR）以下禁止用彩色書</label><input type="checkbox" id="cfg_tac_forbid_rainbow"></div>
+        <div class="form-row"><label>優先選用同色經驗加成教科書</label><input type="checkbox" id="cfg_tac_prefer_bonus"></div>
+        <div class="form-row"><label>金加成沒了改選紫加成（不耗無加成金書）</label><input type="checkbox" id="cfg_tac_purple_over_gold"></div>
+        <div class="form-row"><label>技能練滿自動換下一艘船繼續練</label><input type="checkbox" id="cfg_tac_auto_next"></div>
+        <hr style="border-color: var(--border); opacity: 0.4;">
+        <div class="form-row"><label>啟用後宅收愛心與補糧</label><input type="checkbox" id="cfg_dorm"></div>
+        <div class="form-row"><label>後宅優先餵食道具順序 (逗號分隔)</label><input type="text" id="cfg_dorm_foods" placeholder="海軍咖哩, 皇家料理, 氧氣可樂"></div>
+        <div class="form-row"><label>每次後宅補糧點擊次數</label><input type="number" id="cfg_dorm_clicks" min="1" max="30"></div>
+      </div>
+
+      <!-- 5. 每日困難 & 演習 -->
+      <div class="card">
+        <h2>🔥 每日困難關卡 &amp; 🏆 演習條件</h2>
+        <div class="form-row"><label>啟用每日困難關卡</label><input type="checkbox" id="cfg_hard_enabled"></div>
+        <div class="form-row"><label>指定刷取困難關卡 (例如 12-4 / 13-4)</label><input type="text" id="cfg_hard_stage" placeholder="12-4"></div>
+        <div class="form-row"><label>困難刷取次數上限 (1~3)</label><input type="number" id="cfg_hard_runs" min="1" max="3"></div>
+        <hr style="border-color: var(--border); opacity: 0.4;">
+        <div class="form-row"><label>啟用每日演習（PVP）</label><input type="checkbox" id="cfg_pvp_enabled"></div>
+        <div class="form-row"><label>保留演習次數不打 (0=全清)</label><input type="number" id="cfg_pvp_reserve" min="0" max="10"></div>
+        <div class="form-row">
+          <label>挑選對手策略</label>
+          <select id="cfg_pvp_strategy">
+            <option value="lowest_power">總戰力最低優先（最穩）</option>
+            <option value="highest_rank">排名/積分最高優先</option>
+            <option value="leftmost">最左側優先</option>
+          </select>
+        </div>
+        <div class="form-row"><label>最大可接受敵方總戰力</label><input type="number" id="cfg_pvp_max_power" min="5000" max="60000" step="500"></div>
+        <div class="form-row"><label>超標時自動按「更換對手」</label><input type="checkbox" id="cfg_pvp_refresh"></div>
+      </div>
+
+      <!-- 6. 世界頻道 META & 普通補給商店（軍火） -->
+      <div class="card span-2">
+        <div class="grid-2" style="margin-bottom:0;">
+          <div>
+            <h2>☄️ 世界頻道 META 支援刷取</h2>
+            <div class="muted" style="margin-bottom:8px;">
+              系統遇到最高 Lv.15 會直接秒選開打；不設最低等級限制（新 META 初期就算只有 Lv.1/3/5，等待時間結束後也會自動選當下最高等目標開打）。
+            </div>
+            <div class="form-row"><label>啟用世界頻道 META 支援</label><input type="checkbox" id="cfg_meta_enabled"></div>
+            <div class="form-row"><label>等待擇高視窗秒數（時間內挑最高等）</label><input type="number" id="cfg_meta_wait" min="3" max="120"></div>
+            <div class="form-row"><label>每日支援次數上限 (1~3)</label><input type="number" id="cfg_meta_max" min="1" max="3"></div>
+          </div>
+
+          <div>
+            <h2>🛒 普通補給商店（軍火商店 / 活動期間外觀箱）</h2>
+            <div class="muted" style="margin-bottom:8px;">
+              部分活動期間「普通補給商店（軍火）」會隨機刷新外觀裝備箱／外觀科技箱；系統預設僅用物資購買、自動避開鑽石商品。
+            </div>
+            <div class="form-row"><label>啟用普通補給商店自動巡檢購買</label><input type="checkbox" id="cfg_shop_enabled"></div>
+            <div class="form-row"><label>軍火商店「外觀裝備箱 / 外觀科技箱」是否購買</label><input type="checkbox" id="cfg_shop_appearance"></div>
+            <div class="form-row"><label>絕對避開鑽石（紅尖尖）標價商品</label><input type="checkbox" id="cfg_shop_avoid_gem"></div>
+            <div class="form-row"><label>其他軍火物資欲購關鍵字 (逗號分隔)</label><input type="text" id="cfg_shop_kws" placeholder="心智魔方, 教科書, 心智單元"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 7. 船塢已滿自動整理方案（白色優先可強化多船接力 -> 安全條件退役） -->
+      <div class="card span-2">
+        <h2>🧹 船塢已滿執行方案（白色優先篩選「可強化」接力強化 ➔ 其餘依條件安全退役）</h2>
+        <div style="background:rgba(251,191,36,0.14);border:1px solid rgba(251,191,36,0.55);color:#fde68a;padding:10px 14px;border-radius:8px;font-size:13px;margin-bottom:12px;">
+          ⚠️ <strong>安全提醒：</strong>請務必在遊戲右上角「設定 → 選項」中開啟 <strong>『初次獲得艦船時自動鎖定』</strong>，並確認下方不退役保護條件已勾選，避免誤退新獲得或稀有艦船！系統退役確認彈窗也內建高稀有警告緊急煞車。
+        </div>
+        <div class="grid-2" style="margin-bottom:0;">
+          <div>
+            <h3>⚙️ 整理與強化流程</h3>
+            <div class="form-row">
+              <label>船塢滿載時的處理方式</label>
+              <select id="cfg_dock_mode">
+                <option value="auto_clean">自動強化＋安全退役後繼續執行</option>
+                <option value="stop">僅安全中止目前戰鬥任務</option>
+              </select>
+            </div>
+            <div class="form-row"><label>白色優先進船塢篩選「可強化」強化掉</label><input type="checkbox" id="cfg_dock_enhance"></div>
+            <div class="form-row"><label>單船強化滿上限時最多接力強化幾艘船</label><input type="number" id="cfg_dock_max_ships" min="1" max="14"></div>
+            <div class="form-row"><label>強化後將其餘未受保護艦船退役</label><input type="checkbox" id="cfg_dock_retire"></div>
+            <div class="form-row"><label>單次整理最多執行幾批退役</label><input type="number" id="cfg_dock_retire_batches" min="1" max="10"></div>
+            <div class="form-row"><label>等級 ≥ 此值不退役（預設 2＝僅退 Lv.1 重複船）</label><input type="number" id="cfg_dock_keep_lv" min="0" max="125"></div>
+            <div class="form-row"><label>額外自訂保護船名 (逗號分隔)</label><input type="text" id="cfg_dock_keep_kws" placeholder="例如：獨角獸, 海倫娜"></div>
+          </div>
+
+          <div>
+            <h3>🛡️ 不退役保護條件（勾選＝絕對保留不退役）</h3>
+            <div class="chip-grid" style="grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));">
+              <label class="chip-check"><input type="checkbox" id="cfg_dock_keep_locked"><span>🔒 已鎖定艦船不退役</span></label>
+              <label class="chip-check"><input type="checkbox" id="cfg_dock_keep_bulin_ur"><span>🌈 彩布里不退役</span></label>
+              <label class="chip-check"><input type="checkbox" id="cfg_dock_keep_bulin_ssr"><span>🥇 金布里不退役</span></label>
+              <label class="chip-check"><input type="checkbox" id="cfg_dock_keep_bulin_sr"><span>🟣 紫布里不退役</span></label>
+              <label class="chip-check"><input type="checkbox" id="cfg_dock_keep_ur"><span>✨ 彩色（UR）不退役</span></label>
+              <label class="chip-check"><input type="checkbox" id="cfg_dock_keep_ssr"><span>⭐ 金色（SSR）不退役</span></label>
+              <label class="chip-check"><input type="checkbox" id="cfg_dock_keep_sr"><span>💜 紫色（SR）不退役</span></label>
+              <label class="chip-check"><input type="checkbox" id="cfg_dock_keep_r"><span>💙 藍色（R）不退役</span></label>
+              <label class="chip-check"><input type="checkbox" id="cfg_dock_keep_meta"><span>🔥 META 艦船不退役</span></label>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 4: Calibrate -->
+  <section id="tab-calibrate" class="tab">
+    <div class="card" style="margin-bottom: 16px;">
+      <h2>🎯 雷電畫面即時預覽、OCR 測試與按鈕範本採樣</h2>
+      <p class="muted" style="margin-top:0;">
+        若某些純圖示按鈕想提高精準度，點「截取目前畫面」，在圖上拖曳框選區域並儲存為範本 PNG，系統會自動優先採用。
+      </p>
+      <div class="btn-row" style="margin-bottom: 14px; align-items:center;">
+        <button class="btn primary" onclick="refreshPreview()">📷 截取模擬器畫面</button>
+        <button class="btn" onclick="runOcrTest()">🔍 執行 OCR 辨識檢視</button>
+        <select id="presetTplName" style="background:#0b1324;color:#e2e8f0;border:1px solid #253a63;padding:8px;border-radius:6px;">
+          <option value="">-- 常用範本名稱快選 --</option>
+          <option value="btn_close_x">btn_close_x (彈窗關閉X)</option>
+          <option value="btn_main_battle">btn_main_battle (主頁出擊)</option>
+          <option value="btn_quick_battle">btn_quick_battle (每日快速作戰)</option>
+          <option value="btn_commission_last_fleet">btn_commission_last_fleet (委託上次隊伍)</option>
+          <option value="btn_tactical_empty_slot">btn_tactical_empty_slot (戰術學院空槽位)</option>
+          <option value="btn_research_lab">btn_research_lab (軍部研究室入口)</option>
+          <option value="btn_meta_entry">btn_meta_entry (餘燼信標META入口)</option>
+          <option value="btn_supply_shop_tab">btn_supply_shop_tab (普通軍火商店頁籤)</option>
+          <option value="btn_dock_enhance_fill">btn_dock_enhance_fill (船塢強化一鍵填入)</option>
+          <option value="btn_ship_lock">btn_ship_lock (艦船鎖頭圖示)</option>
+          <option value="opsi_obscure_logger">opsi_obscure_logger (隱秘座標記錄儀)</option>
+          <option value="opsi_abyssal_logger">opsi_abyssal_logger (深淵座標記錄儀)</option>
+          <option value="opsi_stronghold">opsi_stronghold (塞壬要塞圖示)</option>
+          <option value="btn_opsi_auto_search">btn_opsi_auto_search (自律尋敵)</option>
+        </select>
+        <input type="text" id="customTplName" placeholder="或輸入自訂英文範本名" style="background:#0b1324;color:#e2e8f0;border:1px solid #253a63;padding:8px;border-radius:6px;width:190px;">
+        <button class="btn success" onclick="saveSelectedTemplate()">✂️ 儲存框選區域為範本</button>
+      </div>
+      <div class="muted" id="selCoordsInfo" style="margin-bottom:8px;">尚未框選區域</div>
+      <div class="canvas-wrap"><canvas id="previewCanvas" width="1280" height="720"></canvas></div>
+      <div id="ocrResultsList" class="muted" style="margin-top: 12px;"></div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast"></div>
+
+<script>
+let lastLogId = 0;
+let previewImage = null;
+let ocrBoxes = [];
+let dragStart = null;
+let dragRect = null;
+let configLoaded = false;
+
+// 動態狀態：科研拖曳順序 & 大艦隊黑白名單連動
+let researchMeta = [];       // [{id, label}]
+let researchOrder = [];      // [id, ...]
+let researchDisabled = new Set();
+
+let guildAllItems = [];      // [itemName, ...]
+let guildWhitelist = [];     // [itemName, ...] (不含黑名單)
+let guildBlacklist = new Set();
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 2800);
+}
+
+function switchTab(id, btn) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+  document.getElementById('tab-' + id).classList.add('active');
+  btn.classList.add('active');
+  if ((id === 'settings' || id === 'custom') && !configLoaded) loadConfig();
+}
+
+function splitList(str) {
+  return String(str || '').split(/[,，\n]+/).map(s => s.trim()).filter(Boolean);
+}
+
+// ---------------- 通用拖曳排序渲染器 ----------------
+function bindDragEvents(container, itemsArray, onChange) {
+  let dragIdx = null;
+  container.querySelectorAll('.sortable-item').forEach((row, idx) => {
+    row.addEventListener('dragstart', e => {
+      dragIdx = idx;
+      row.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+    });
+    row.addEventListener('dragend', () => {
+      row.classList.remove('dragging');
+      container.querySelectorAll('.sortable-item').forEach(el => el.classList.remove('drag-over'));
+    });
+    row.addEventListener('dragover', e => {
+      e.preventDefault();
+      row.classList.add('drag-over');
+    });
+    row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
+    row.addEventListener('drop', e => {
+      e.preventDefault();
+      row.classList.remove('drag-over');
+      if (dragIdx === null || dragIdx === idx) return;
+      const moved = itemsArray.splice(dragIdx, 1)[0];
+      itemsArray.splice(idx, 0, moved);
+      dragIdx = null;
+      onChange();
+    });
+  });
+}
+
+function renderResearchSortable() {
+  const box = document.getElementById('researchSortable');
+  const labelMap = Object.fromEntries(researchMeta.map(x => [x.id, x.label]));
+  box.innerHTML = researchOrder.map((id, idx) => {
+    const enabled = !researchDisabled.has(id);
+    return `
+      <div class="sortable-item ${enabled ? '' : 'disabled-row'}" draggable="true" data-id="${id}">
+        <div class="sortable-left">
+          <span class="drag-handle" title="拖曳調整順序">☰</span>
+          <span class="rank-pill">#${idx + 1}</span>
+          <input type="checkbox" ${enabled ? 'checked' : ''} onchange="toggleResearchType('${id}', this.checked)" title="勾選啟用此科研類型">
+          <span>${escapeHtml(labelMap[id] || id)}</span>
+        </div>
+        <div class="move-btns">
+          <button type="button" class="move-btn" onclick="moveItem(researchOrder, ${idx}, -1, renderResearchSortable)">▲</button>
+          <button type="button" class="move-btn" onclick="moveItem(researchOrder, ${idx}, 1, renderResearchSortable)">▼</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+  bindDragEvents(box, researchOrder, renderResearchSortable);
+}
+
+function toggleResearchType(id, checked) {
+  if (checked) researchDisabled.delete(id);
+  else researchDisabled.add(id);
+  renderResearchSortable();
+}
+
+function renderGuildLists() {
+  // 1. 黑名單勾選網格
+  const blkGrid = document.getElementById('guildBlacklistGrid');
+  blkGrid.innerHTML = guildAllItems.map(item => {
+    const isBlk = guildBlacklist.has(item);
+    return `
+      <label class="chip-check ${isBlk ? 'blacklisted' : ''}">
+        <input type="checkbox" ${isBlk ? 'checked' : ''} onchange="toggleGuildBlacklist('${escapeJs(item)}', this.checked)">
+        <span>${escapeHtml(item)}</span>
+      </label>
+    `;
+  }).join('');
+
+  // 2. 白名單拖曳排序（自動隱藏所有已勾選黑名單項目）
+  guildWhitelist = guildWhitelist.filter(item => !guildBlacklist.has(item));
+  guildAllItems.forEach(item => {
+    if (!guildBlacklist.has(item) && !guildWhitelist.includes(item)) {
+      guildWhitelist.push(item);
+    }
+  });
+
+  const wlBox = document.getElementById('guildWhitelistSortable');
+  if (guildWhitelist.length === 0) {
+    wlBox.innerHTML = `<div class="muted" style="padding:12px;">所有項目目前皆已被加入黑名單</div>`;
+    return;
+  }
+  wlBox.innerHTML = guildWhitelist.map((item, idx) => `
+    <div class="sortable-item" draggable="true">
+      <div class="sortable-left">
+        <span class="drag-handle" title="拖曳調整優先提交順序">☰</span>
+        <span class="rank-pill">#${idx + 1}</span>
+        <span>${escapeHtml(item)}</span>
+      </div>
+      <div class="move-btns">
+        <button type="button" class="move-btn" onclick="moveItem(guildWhitelist, ${idx}, -1, renderGuildLists)">▲</button>
+        <button type="button" class="move-btn" onclick="moveItem(guildWhitelist, ${idx}, 1, renderGuildLists)">▼</button>
+      </div>
+    </div>
+  `).join('');
+  bindDragEvents(wlBox, guildWhitelist, renderGuildLists);
+}
+
+function toggleGuildBlacklist(item, isBlacklisted) {
+  if (isBlacklisted) {
+    guildBlacklist.add(item);
+    guildWhitelist = guildWhitelist.filter(x => x !== item);
+  } else {
+    guildBlacklist.delete(item);
+    if (!guildWhitelist.includes(item)) guildWhitelist.push(item);
+  }
+  renderGuildLists();
+}
+
+function moveItem(arr, idx, delta, renderFn) {
+  const target = idx + delta;
+  if (target < 0 || target >= arr.length) return;
+  const tmp = arr[idx];
+  arr[idx] = arr[target];
+  arr[target] = tmp;
+  renderFn();
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+function escapeJs(s) {
+  return String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+// ---------------- 狀態與日誌 ----------------
+async function fetchStatus() {
+  try {
+    const res = await fetch('/api/status');
+    const data = await res.json();
+    const badge = document.getElementById('stateBadge');
+    const stateMap = { idle: '待機中', running: '執行中', stopping: '正在停止', error: '發生異常' };
+    badge.textContent = stateMap[data.state] || data.state;
+    badge.className = 'badge ' + data.state;
+
+    document.getElementById('curTask').textContent = data.running ? (data.current_task || '任務啟動中...') : '待機中';
+    document.getElementById('lastRunInfo').textContent = data.last_run_at
+      ? `上次開始：${data.last_run_at}${data.last_finish_at ? ' ／ 結束：' + data.last_finish_at : ''}`
+      : '尚未執行';
+
+    const sched = data.schedule || {};
+    document.getElementById('nextRunVal').textContent = sched.enabled && sched.next_run ? sched.next_run : '已停用';
+    document.getElementById('scheduleTimes').textContent = sched.daily_times && sched.daily_times.length
+      ? '每日排程：' + sched.daily_times.join('、') : '尚未設定排程時間';
+
+    document.getElementById('templateCount').textContent = (data.templates || []).length + ' 個';
+    document.getElementById('ldDirLabel').textContent = data.ldplayer_dir || '';
+
+    document.querySelectorAll('.run-btn').forEach(b => b.disabled = !!data.running);
+    document.getElementById('btnStop').disabled = !data.running;
+
+    const tbody = document.getElementById('ldInstancesBody');
+    if (data.ldplayer_error) {
+      tbody.innerHTML = `<tr><td colspan="5" style="color:var(--danger)">${data.ldplayer_error}</td></tr>`;
+    } else if (!data.instances || data.instances.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="5" class="muted">未偵測到雷電模擬器實例</td></tr>`;
+    } else {
+      tbody.innerHTML = data.instances.map(inst => `
+        <tr>
+          <td>#${inst.index}</td>
+          <td>${inst.name}</td>
+          <td style="color:${inst.running ? 'var(--ok)' : 'var(--muted)'}">${inst.running ? '● 執行中' : '○ 已關閉'}</td>
+          <td>${inst.width}×${inst.height}</td>
+          <td><code>${inst.expected_serial}</code></td>
+        </tr>
+      `).join('');
+    }
+
+    const rBox = document.getElementById('resultsBox');
+    if (data.last_results && data.last_results.length) {
+      rBox.innerHTML = data.last_results.map(r => `
+        <div style="padding:6px 10px;margin-top:6px;background:#0b1324;border-left:3px solid ${r.success ? 'var(--ok)' : 'var(--danger)'};border-radius:4px;font-size:13.5px;">
+          <strong>${r.name}</strong>：${r.summary}
+        </div>
+      `).join('');
+    } else if (data.last_error) {
+      rBox.innerHTML = `<div style="color:var(--danger);font-size:13.5px;">⚠ ${data.last_error}</div>`;
+    } else {
+      rBox.innerHTML = '';
+    }
+  } catch (e) {}
+}
+
+async function fetchLogs() {
+  try {
+    const res = await fetch('/api/logs?since=' + lastLogId);
+    const data = await res.json();
+    if (!data.logs || !data.logs.length) return;
+    const box = document.getElementById('logBox');
+    const nearBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+    data.logs.forEach(item => {
+      lastLogId = Math.max(lastLogId, item.id);
+      const div = document.createElement('div');
+      div.className = 'log-line ' + item.level;
+      div.innerHTML = `<span class="t">[${item.time}]</span>${escapeHtml(item.message)}`;
+      box.appendChild(div);
+    });
+    if (nearBottom) box.scrollTop = box.scrollHeight;
+  } catch (e) {}
+}
+
+async function clearLogs() {
+  await fetch('/api/logs/clear', { method: 'POST' });
+  document.getElementById('logBox').innerHTML = '';
+}
+
+async function runTasks(tasks) {
+  const res = await fetch('/api/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tasks })
+  });
+  const data = await res.json();
+  if (data.ok) { toast('已啟動代打任務！'); fetchStatus(); }
+  else { toast('啟動失敗：' + (data.error || '未知錯誤')); }
+}
+
+async function stopRun() {
+  await fetch('/api/stop', { method: 'POST' });
+  toast('已送出安全停止訊號...');
+  fetchStatus();
+}
+
+// ---------------- 載入與儲存設定 ----------------
+async function loadConfig() {
+  const res = await fetch('/api/config');
+  const c = await res.json();
+  configLoaded = true;
+
+  const meta = c._meta || {};
+  researchMeta = meta.research_types || [];
+  guildAllItems = meta.guild_items || [];
+
+  // Emulator & Runtime
+  document.getElementById('cfg_ldplayer_dir').value = c.emulator.ldplayer_dir || '';
+  document.getElementById('cfg_instance_index').value = c.emulator.instance_index ?? 0;
+  document.getElementById('cfg_adb_serial').value = c.emulator.adb_serial || '';
+  document.getElementById('cfg_auto_launch').checked = !!c.emulator.auto_launch;
+  document.getElementById('cfg_auto_close_after_run').checked = !!c.emulator.auto_close_after_run;
+  document.getElementById('cfg_auto_start_game').checked = !!c.emulator.auto_start_game;
+  document.getElementById('cfg_stop_on_dock_full').checked = !!c.runtime.stop_on_dock_full;
+  document.getElementById('cfg_low_cpu_sleep_sec').value = c.runtime.low_cpu_sleep_sec ?? 1.5;
+
+  // Schedule
+  document.getElementById('cfg_sched_enabled').checked = !!c.schedule.enabled;
+  document.getElementById('cfg_daily_times').value = (c.schedule.daily_times || []).join(', ');
+  document.getElementById('cfg_opsi_times').value = (c.schedule.opsi_times || []).join(', ');
+  document.getElementById('cfg_sched_raids').checked = !!c.schedule.run_daily_raids;
+  document.getElementById('cfg_sched_hard').checked = !!c.schedule.run_daily_hard;
+  document.getElementById('cfg_sched_routine').checked = !!c.schedule.run_daily_routine;
+  document.getElementById('cfg_sched_research').checked = !!c.schedule.run_research;
+  document.getElementById('cfg_sched_pvp').checked = !!c.schedule.run_pvp;
+  document.getElementById('cfg_sched_meta').checked = !!c.schedule.run_meta_assist;
+  document.getElementById('cfg_sched_event_shop').checked = !!c.schedule.run_event_shop;
+  document.getElementById('cfg_sched_opsi').checked = !!c.schedule.run_opsi;
+
+  // Daily Raids
+  document.getElementById('cfg_raids_enabled').checked = !!c.daily_raids.enabled;
+  document.getElementById('cfg_use_quick_battle').checked = !!c.daily_raids.use_quick_battle;
+  document.getElementById('cfg_raid_tactical').checked = !!c.daily_raids.targets.tactical_training;
+  document.getElementById('cfg_raid_escort').checked = !!c.daily_raids.targets.escort_mission;
+  document.getElementById('cfg_raid_maritime').checked = !!c.daily_raids.targets.maritime_attack;
+  document.getElementById('cfg_raid_fierce').checked = !!c.daily_raids.targets.fierce_assault;
+  document.getElementById('cfg_raid_supply').checked = !!c.daily_raids.targets.supply_line_disruption;
+
+  // OpSi
+  document.getElementById('cfg_opsi_enabled').checked = !!c.opsi.enabled;
+  document.getElementById('cfg_opsi_max_min').value = c.opsi.max_runtime_minutes ?? 45;
+  document.getElementById('cfg_opsi_ap_box').checked = !!c.opsi.auto_use_ap_box;
+  document.getElementById('cfg_opsi_port').checked = !!c.opsi.port_missions;
+  document.getElementById('cfg_opsi_obscure').checked = !!c.opsi.clear_obscure_zones;
+  document.getElementById('cfg_opsi_abyssal').checked = !!c.opsi.clear_abyssal_zones;
+  document.getElementById('cfg_opsi_stronghold').checked = !!c.opsi.clear_stronghold;
+  document.getElementById('cfg_opsi_safe').checked = !!c.opsi.farm_safe_zone;
+  document.getElementById('cfg_opsi_corrosion').value = c.opsi.safe_zone_corrosion ?? 5;
+  document.getElementById('cfg_opsi_loops').value = c.opsi.safe_zone_max_loops ?? 10;
+  document.getElementById('cfg_opsi_repair').checked = !!c.opsi.auto_repair_at_port;
+
+  // Research sortable
+  const resCfg = c.research || {};
+  document.getElementById('cfg_res_enabled').checked = !!resCfg.enabled;
+  document.getElementById('cfg_res_refresh').checked = !!resCfg.use_free_refresh;
+  const knownIds = researchMeta.map(x => x.id);
+  researchOrder = (resCfg.priority_order || []).filter(id => knownIds.includes(id));
+  knownIds.forEach(id => { if (!researchOrder.includes(id)) researchOrder.push(id); });
+  researchDisabled = new Set(resCfg.disabled_types || []);
+  renderResearchSortable();
+
+  // Commission
+  const cr = c.daily_routine.commission_rules || {};
+  document.getElementById('cfg_commission').checked = !!c.daily_routine.commission;
+  document.getElementById('cfg_comm_always_kws').value = (cr.always_pick_keywords || []).join(', ');
+  document.getElementById('cfg_comm_use_last').checked = !!cr.major_use_last_fleet;
+  document.getElementById('cfg_comm_swap_lv').value = cr.major_swap_max_level ?? 125;
+  document.getElementById('cfg_comm_furn_min').value = cr.urgent_furniture_coin_min ?? 12;
+  document.getElementById('cfg_comm_priority').value = cr.normal_priority || 'oil';
+
+  // Guild blacklist & whitelist
+  const gr = c.daily_routine.guild_rules || {};
+  document.getElementById('cfg_guild').checked = !!c.daily_routine.guild;
+  document.getElementById('cfg_missions').checked = !!c.daily_routine.missions;
+  document.getElementById('cfg_mail').checked = !!c.daily_routine.mail;
+  guildBlacklist = new Set((gr.submit_blacklist || []).filter(x => guildAllItems.includes(x)));
+  guildWhitelist = (gr.submit_priority || []).filter(x => guildAllItems.includes(x) && !guildBlacklist.has(x));
+  renderGuildLists();
+
+  // Tactical Class & Dorm
+  const tr = c.daily_routine.tactical_rules || {};
+  document.getElementById('cfg_tactical_class').checked = !!c.daily_routine.tactical_class;
+  document.getElementById('cfg_tac_ur_rainbow').checked = !!tr.ur_use_rainbow_book;
+  document.getElementById('cfg_tac_forbid_rainbow').checked = !!tr.non_ur_forbid_rainbow;
+  document.getElementById('cfg_tac_prefer_bonus').checked = !!tr.prefer_bonus_book;
+  document.getElementById('cfg_tac_purple_over_gold').checked = !!tr.fallback_purple_bonus_before_plain_gold;
+  document.getElementById('cfg_tac_auto_next').checked = !!tr.auto_pick_next_ship;
+  document.getElementById('cfg_dorm').checked = !!c.daily_routine.dorm;
+  document.getElementById('cfg_dorm_foods').value = (c.daily_routine.dorm_food_priority || []).join(', ');
+  document.getElementById('cfg_dorm_clicks').value = c.daily_routine.dorm_food_clicks ?? 5;
+
+  // Daily Hard & PVP
+  const dh = c.daily_hard || {};
+  document.getElementById('cfg_hard_enabled').checked = !!dh.enabled;
+  document.getElementById('cfg_hard_stage').value = dh.target_stage || '12-4';
+  document.getElementById('cfg_hard_runs').value = dh.max_runs ?? 3;
+
+  const pvp = c.pvp || {};
+  document.getElementById('cfg_pvp_enabled').checked = !!pvp.enabled;
+  document.getElementById('cfg_pvp_reserve').value = pvp.reserve_attempts ?? 0;
+  document.getElementById('cfg_pvp_strategy').value = pvp.opponent_strategy || 'lowest_power';
+  document.getElementById('cfg_pvp_max_power').value = pvp.max_enemy_power ?? 30000;
+  document.getElementById('cfg_pvp_refresh').checked = !!pvp.allow_refresh_opponents;
+
+  // META Assist（隱藏秒選 15 等與無最低等級）
+  const metaCfg = c.meta_assist || {};
+  document.getElementById('cfg_meta_enabled').checked = !!metaCfg.enabled;
+  document.getElementById('cfg_meta_wait').value = metaCfg.wait_window_sec ?? 20;
+  document.getElementById('cfg_meta_max').value = metaCfg.max_assists_per_run ?? 3;
+
+  // 普通補給商店（軍火）
+  const shop = c.event_shop || {};
+  document.getElementById('cfg_shop_enabled').checked = !!shop.enabled;
+  document.getElementById('cfg_shop_appearance').checked = !!shop.buy_appearance_box;
+  document.getElementById('cfg_shop_avoid_gem').checked = shop.avoid_gem_items !== false;
+  document.getElementById('cfg_shop_kws').value = (shop.buy_keywords || []).join(', ');
+
+  // 船塢滿載自動整理
+  const dk = c.dock_cleanup || {};
+  const kr = dk.keep_rules || {};
+  document.getElementById('cfg_dock_mode').value = dk.mode || 'auto_clean';
+  document.getElementById('cfg_dock_enhance').checked = dk.enhance_common_first !== false;
+  document.getElementById('cfg_dock_max_ships').value = dk.max_enhance_ships ?? 5;
+  document.getElementById('cfg_dock_retire').checked = dk.retire_after_enhance !== false;
+  document.getElementById('cfg_dock_retire_batches').value = dk.max_retire_batches ?? 3;
+  document.getElementById('cfg_dock_keep_lv').value = kr.keep_level_min ?? 2;
+  document.getElementById('cfg_dock_keep_kws').value = (kr.keep_keywords || []).join(', ');
+  document.getElementById('cfg_dock_keep_locked').checked = kr.keep_locked !== false;
+  document.getElementById('cfg_dock_keep_bulin_ur').checked = kr.keep_bulin_ur !== false;
+  document.getElementById('cfg_dock_keep_bulin_ssr').checked = kr.keep_bulin_ssr !== false;
+  document.getElementById('cfg_dock_keep_bulin_sr').checked = kr.keep_bulin_sr !== false;
+  document.getElementById('cfg_dock_keep_ur').checked = kr.keep_rarity_ur !== false;
+  document.getElementById('cfg_dock_keep_ssr').checked = kr.keep_rarity_ssr !== false;
+  document.getElementById('cfg_dock_keep_sr').checked = !!kr.keep_rarity_sr;
+  document.getElementById('cfg_dock_keep_r').checked = !!kr.keep_rarity_r;
+  document.getElementById('cfg_dock_keep_meta').checked = kr.keep_meta !== false;
+}
+
+async function saveConfig() {
+  if (!configLoaded) await loadConfig();
+  const patch = {
+    emulator: {
+      ldplayer_dir: document.getElementById('cfg_ldplayer_dir').value.trim(),
+      instance_index: parseInt(document.getElementById('cfg_instance_index').value || '0', 10),
+      adb_serial: document.getElementById('cfg_adb_serial').value.trim(),
+      auto_launch: document.getElementById('cfg_auto_launch').checked,
+      auto_close_after_run: document.getElementById('cfg_auto_close_after_run').checked,
+      auto_start_game: document.getElementById('cfg_auto_start_game').checked,
+    },
+    runtime: {
+      stop_on_dock_full: document.getElementById('cfg_stop_on_dock_full').checked,
+      low_cpu_sleep_sec: parseFloat(document.getElementById('cfg_low_cpu_sleep_sec').value || '1.5'),
+    },
+    schedule: {
+      enabled: document.getElementById('cfg_sched_enabled').checked,
+      daily_times: splitList(document.getElementById('cfg_daily_times').value),
+      opsi_times: splitList(document.getElementById('cfg_opsi_times').value),
+      run_daily_raids: document.getElementById('cfg_sched_raids').checked,
+      run_daily_hard: document.getElementById('cfg_sched_hard').checked,
+      run_daily_routine: document.getElementById('cfg_sched_routine').checked,
+      run_research: document.getElementById('cfg_sched_research').checked,
+      run_pvp: document.getElementById('cfg_sched_pvp').checked,
+      run_meta_assist: document.getElementById('cfg_sched_meta').checked,
+      run_event_shop: document.getElementById('cfg_sched_event_shop').checked,
+      run_opsi: document.getElementById('cfg_sched_opsi').checked,
+    },
+    daily_raids: {
+      enabled: document.getElementById('cfg_raids_enabled').checked,
+      use_quick_battle: document.getElementById('cfg_use_quick_battle').checked,
+      targets: {
+        tactical_training: document.getElementById('cfg_raid_tactical').checked,
+        escort_mission: document.getElementById('cfg_raid_escort').checked,
+        maritime_attack: document.getElementById('cfg_raid_maritime').checked,
+        fierce_assault: document.getElementById('cfg_raid_fierce').checked,
+        supply_line_disruption: document.getElementById('cfg_raid_supply').checked,
+      }
+    },
+    daily_hard: {
+      enabled: document.getElementById('cfg_hard_enabled').checked,
+      target_stage: document.getElementById('cfg_hard_stage').value.trim() || '12-4',
+      max_runs: parseInt(document.getElementById('cfg_hard_runs').value || '3', 10),
+    },
+    daily_routine: {
+      enabled: true,
+      commission: document.getElementById('cfg_commission').checked,
+      commission_rules: {
+        always_pick_keywords: splitList(document.getElementById('cfg_comm_always_kws').value),
+        major_use_last_fleet: document.getElementById('cfg_comm_use_last').checked,
+        major_swap_max_level: parseInt(document.getElementById('cfg_comm_swap_lv').value || '125', 10),
+        urgent_furniture_coin_min: parseInt(document.getElementById('cfg_comm_furn_min').value || '12', 10),
+        normal_priority: document.getElementById('cfg_comm_priority').value,
+      },
+      tactical_class: document.getElementById('cfg_tactical_class').checked,
+      tactical_rules: {
+        ur_use_rainbow_book: document.getElementById('cfg_tac_ur_rainbow').checked,
+        non_ur_forbid_rainbow: document.getElementById('cfg_tac_forbid_rainbow').checked,
+        prefer_bonus_book: document.getElementById('cfg_tac_prefer_bonus').checked,
+        fallback_purple_bonus_before_plain_gold: document.getElementById('cfg_tac_purple_over_gold').checked,
+        auto_pick_next_ship: document.getElementById('cfg_tac_auto_next').checked,
+      },
+      dorm: document.getElementById('cfg_dorm').checked,
+      dorm_food_priority: splitList(document.getElementById('cfg_dorm_foods').value),
+      dorm_food_clicks: parseInt(document.getElementById('cfg_dorm_clicks').value || '5', 10),
+      guild: document.getElementById('cfg_guild').checked,
+      guild_rules: {
+        submit_priority: [...guildWhitelist],
+        submit_blacklist: [...guildBlacklist],
+      },
+      missions: document.getElementById('cfg_missions').checked,
+      mail: document.getElementById('cfg_mail').checked,
+    },
+    research: {
+      enabled: document.getElementById('cfg_res_enabled').checked,
+      priority_order: [...researchOrder],
+      disabled_types: [...researchDisabled],
+      use_free_refresh: document.getElementById('cfg_res_refresh').checked,
+    },
+    pvp: {
+      enabled: document.getElementById('cfg_pvp_enabled').checked,
+      reserve_attempts: parseInt(document.getElementById('cfg_pvp_reserve').value || '0', 10),
+      opponent_strategy: document.getElementById('cfg_pvp_strategy').value,
+      max_enemy_power: parseInt(document.getElementById('cfg_pvp_max_power').value || '30000', 10),
+      allow_refresh_opponents: document.getElementById('cfg_pvp_refresh').checked,
+    },
+    meta_assist: {
+      enabled: document.getElementById('cfg_meta_enabled').checked,
+      instant_pick_level: 15,
+      wait_window_sec: parseInt(document.getElementById('cfg_meta_wait').value || '20', 10),
+      max_assists_per_run: parseInt(document.getElementById('cfg_meta_max').value || '3', 10),
+    },
+    event_shop: {
+      enabled: document.getElementById('cfg_shop_enabled').checked,
+      buy_appearance_box: document.getElementById('cfg_shop_appearance').checked,
+      avoid_gem_items: document.getElementById('cfg_shop_avoid_gem').checked,
+      buy_keywords: splitList(document.getElementById('cfg_shop_kws').value),
+    },
+    dock_cleanup: {
+      mode: document.getElementById('cfg_dock_mode').value,
+      enhance_common_first: document.getElementById('cfg_dock_enhance').checked,
+      max_enhance_ships: parseInt(document.getElementById('cfg_dock_max_ships').value || '5', 10),
+      retire_after_enhance: document.getElementById('cfg_dock_retire').checked,
+      max_retire_batches: parseInt(document.getElementById('cfg_dock_retire_batches').value || '3', 10),
+      keep_rules: {
+        keep_locked: document.getElementById('cfg_dock_keep_locked').checked,
+        keep_bulin_ur: document.getElementById('cfg_dock_keep_bulin_ur').checked,
+        keep_bulin_ssr: document.getElementById('cfg_dock_keep_bulin_ssr').checked,
+        keep_bulin_sr: document.getElementById('cfg_dock_keep_bulin_sr').checked,
+        keep_rarity_ur: document.getElementById('cfg_dock_keep_ur').checked,
+        keep_rarity_ssr: document.getElementById('cfg_dock_keep_ssr').checked,
+        keep_rarity_sr: document.getElementById('cfg_dock_keep_sr').checked,
+        keep_rarity_r: document.getElementById('cfg_dock_keep_r').checked,
+        keep_meta: document.getElementById('cfg_dock_keep_meta').checked,
+        keep_level_min: parseInt(document.getElementById('cfg_dock_keep_lv').value || '2', 10),
+        keep_keywords: splitList(document.getElementById('cfg_dock_keep_kws').value),
+      },
+    },
+    opsi: {
+      enabled: document.getElementById('cfg_opsi_enabled').checked,
+      max_runtime_minutes: parseInt(document.getElementById('cfg_opsi_max_min').value || '45', 10),
+      auto_use_ap_box: document.getElementById('cfg_opsi_ap_box').checked,
+      port_missions: document.getElementById('cfg_opsi_port').checked,
+      clear_obscure_zones: document.getElementById('cfg_opsi_obscure').checked,
+      clear_abyssal_zones: document.getElementById('cfg_opsi_abyssal').checked,
+      clear_stronghold: document.getElementById('cfg_opsi_stronghold').checked,
+      farm_safe_zone: document.getElementById('cfg_opsi_safe').checked,
+      safe_zone_corrosion: parseInt(document.getElementById('cfg_opsi_corrosion').value || '5', 10),
+      safe_zone_max_loops: parseInt(document.getElementById('cfg_opsi_loops').value || '10', 10),
+      auto_repair_at_port: document.getElementById('cfg_opsi_repair').checked,
+    }
+  };
+  const res = await fetch('/api/config', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch)
+  });
+  const data = await res.json();
+  if (data.ok) { toast('所有設定與排序策略已儲存！'); fetchStatus(); }
+  else { toast('儲存失敗：' + data.error); }
+}
+
+// ---------------- 畫面校準與範本採樣 ----------------
+const canvas = document.getElementById('previewCanvas');
+const ctx2d = canvas.getContext('2d');
+
+function redrawCanvas() {
+  ctx2d.clearRect(0, 0, canvas.width, canvas.height);
+  if (previewImage) ctx2d.drawImage(previewImage, 0, 0, canvas.width, canvas.height);
+  ctx2d.lineWidth = 2;
+  ctx2d.font = '14px Microsoft JhengHei, sans-serif';
+  ocrBoxes.forEach(b => {
+    ctx2d.strokeStyle = '#34d399';
+    ctx2d.strokeRect(b.x1, b.y1, b.x2 - b.x1, b.y2 - b.y1);
+    ctx2d.fillStyle = 'rgba(11, 19, 36, 0.78)';
+    ctx2d.fillRect(b.x1, Math.max(0, b.y1 - 18), Math.max(60, b.text.length * 14), 18);
+    ctx2d.fillStyle = '#34d399';
+    ctx2d.fillText(`${b.text} (${Math.round(b.score * 100)}%)`, b.x1 + 3, Math.max(14, b.y1 - 4));
+  });
+  if (dragRect) {
+    ctx2d.strokeStyle = '#fbbf24';
+    ctx2d.lineWidth = 3;
+    ctx2d.strokeRect(dragRect.x1, dragRect.y1, dragRect.x2 - dragRect.x1, dragRect.y2 - dragRect.y1);
+  }
+}
+
+function getCanvasPoint(evt) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: Math.round((evt.clientX - rect.left) * (canvas.width / rect.width)),
+    y: Math.round((evt.clientY - rect.top) * (canvas.height / rect.height))
+  };
+}
+
+canvas.addEventListener('mousedown', e => {
+  if (!previewImage) return;
+  dragStart = getCanvasPoint(e);
+  dragRect = { x1: dragStart.x, y1: dragStart.y, x2: dragStart.x, y2: dragStart.y };
+});
+canvas.addEventListener('mousemove', e => {
+  if (!dragStart) return;
+  const pt = getCanvasPoint(e);
+  dragRect = {
+    x1: Math.min(dragStart.x, pt.x), y1: Math.min(dragStart.y, pt.y),
+    x2: Math.max(dragStart.x, pt.x), y2: Math.max(dragStart.y, pt.y)
+  };
+  document.getElementById('selCoordsInfo').textContent =
+    `目前框選邏輯座標：(${dragRect.x1}, ${dragRect.y1}) → (${dragRect.x2}, ${dragRect.y2})  大小：${dragRect.x2 - dragRect.x1}×${dragRect.y2 - dragRect.y1}`;
+  redrawCanvas();
+});
+window.addEventListener('mouseup', () => { dragStart = null; });
+
+function refreshPreview() {
+  ocrBoxes = [];
+  const img = new Image();
+  img.onload = () => { previewImage = img; redrawCanvas(); toast('已擷取最新雷電模擬器畫面'); };
+  img.onerror = () => toast('截圖失敗：請確認雷電模擬器已啟動並開啟 ADB 偵錯');
+  img.src = '/api/screenshot?t=' + Date.now();
+}
+
+async function runOcrTest() {
+  toast('正在執行 RapidOCR 文字辨識...');
+  const res = await fetch('/api/ocr_test', { method: 'POST' });
+  const data = await res.json();
+  if (!data.ok) { toast('OCR 失敗：' + data.error); return; }
+  ocrBoxes = data.boxes || [];
+  redrawCanvas();
+  document.getElementById('ocrResultsList').textContent =
+    `共辨識到 ${ocrBoxes.length} 個文字框：` + ocrBoxes.map(b => `${b.text}(${Math.round(b.score * 100)}%)`).join(' | ');
+  toast(`OCR 完成，找到 ${ocrBoxes.length} 處文字`);
+}
+
+async function saveSelectedTemplate() {
+  if (!dragRect || (dragRect.x2 - dragRect.x1) < 6 || (dragRect.y2 - dragRect.y1) < 6) {
+    toast('請先在畫面上拖曳框選欲採樣的按鈕區域');
+    return;
+  }
+  const name = document.getElementById('customTplName').value.trim() || document.getElementById('presetTplName').value;
+  if (!name) { toast('請選擇或輸入範本名稱'); return; }
+  const res = await fetch('/api/template', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, ...dragRect })
+  });
+  const data = await res.json();
+  if (data.ok) { toast('已儲存範本：' + data.filename); fetchStatus(); }
+  else { toast('儲存失敗：' + data.error); }
+}
+
+fetchStatus();
+fetchLogs();
+loadConfig();
+setInterval(fetchStatus, 3000);
+setInterval(fetchLogs, 1500);
+</script>
+</body>
+</html>

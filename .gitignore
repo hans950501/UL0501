@@ -1,0 +1,27 @@
+# ======================================================
+# 保護個人隱私與本地運行資料（絕不上傳至 GitHub）
+# ======================================================
+
+# 虛擬環境與快取
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# 個人執行日誌與遊戲實機截圖（含指揮官名稱、艦隊與資源截圖）
+logs/
+
+# 個人專屬設定檔與自動備份（專案僅提供 config.example.yaml，git pull 不會覆蓋玩家設定）
+config/config.yaml
+config/backups/
+
+# 使用者自行採樣的按鈕範本（保留 README.txt 說明檔）
+assets/templates/*.png
+
+# 編輯器與系統雜檔
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
