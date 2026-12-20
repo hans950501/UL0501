@@ -1,0 +1,32 @@
+name: 功能建議 / 待辦
+description: 想新增的自動化流程或策略選項，一件做得完、驗得出來的工作
+title: "[功能] "
+labels: ["type:task"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        標題寫做完後會看到的結果，不寫「改善」「優化」。開單只是記錄，不代表同意動工。
+  - type: textarea
+    id: goal
+    attributes:
+      label: 想自動化什麼？為什麼？
+      description: 目前手動怎麼做（點擊流程），附遊戲畫面截圖更好。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 驗收條件
+      description: 每一條都要能回答「過」或「沒過」。
+      placeholder: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: risk
+    attributes:
+      label: 需要防呆的地方
+      description: 會不會花到鑽石、消耗稀有資源、誤退役？沒有就寫「無」。
+    validations:
+      required: true

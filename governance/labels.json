@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "labels": [
+    { "name": "type:bug", "color": "1d76db", "description": "功能壞了或辨識錯誤" },
+    { "name": "type:task", "color": "1d76db", "description": "待辦或新功能" },
+    { "name": "priority:P0", "color": "b65c26", "description": "誤花資源、誤退役或完全不能用" },
+    { "name": "priority:P1", "color": "b65c26", "description": "主要功能壞掉" },
+    { "name": "priority:P2", "color": "b65c26", "description": "一般" },
+    { "name": "priority:P3", "color": "b65c26", "description": "之後再說" },
+    { "name": "status:blocked", "color": "0e8a63", "description": "被別的工作擋住" },
+    { "name": "status:needs-decision", "color": "0e8a63", "description": "等維護者決定" },
+    { "name": "status:needs-screenshot", "color": "0e8a63", "description": "需要回報者補截圖或日誌" }
+  ],
+  "exclusivePrefixes": ["type:", "priority:", "status:"]
+}
