@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>碧藍航線繁中服自動代打工具（雷電模擬器低資源版）</title>
-<meta name="description" content="專為碧藍航線繁中服＋雷電模擬器打造的輕量開源自動代打工具：每日任務、軍事委託、科研、大世界，內建零鑽石消費防護。">
+<meta name="description" content="專為碧藍航線繁中服＋雷電模擬器打造的輕量開源自動代打工具。Windows 免安裝版，下載解壓即可使用，內建零鑽石消費防護。">
 <link rel="stylesheet" href="style.css">
+<script src="release.js" defer></script>
 </head>
 <body>
 <header class="hero">
@@ -14,9 +15,14 @@
     <h1>碧藍航線繁中服<br>自動代打工具</h1>
     <p class="lead">給<strong>繁中服（新版 UI）＋ 雷電模擬器 9 / 14</strong> 用的輕量工具。背景執行，平時幾乎不吃資源；用本機網頁控制台調整策略，也能交給 Windows 排程每天自動跑。</p>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/hans950501/UL0501/releases/latest">下載最新版</a>
+      <a class="btn primary" id="dl-btn" href="https://github.com/hans950501/UL0501/releases/download/v0.1.0/AzurLaneBot-v0.1.0-win64.zip">
+        下載 <span data-rel="tag">v0.1.0</span> 免安裝版
+      </a>
       <a class="btn" href="https://github.com/hans950501/UL0501">GitHub 原始碼</a>
     </div>
+    <p class="release-meta">
+      <span data-rel="date">2026-12-21 發布</span> · Windows 64 位元 · <span data-rel="size">約 131 MB</span> · 不需要安裝 Python
+    </p>
   </div>
 </header>
 
@@ -32,6 +38,55 @@
     </div>
   </section>
 
+  <section class="install" id="install">
+    <div class="wrap">
+      <h2>開始使用</h2>
+      <div class="install-cols">
+        <div>
+          <h3 class="col-title">免安裝版 <span class="tag">推薦</span></h3>
+          <ol class="steps">
+            <li>
+              <h4>下載並解壓縮</h4>
+              <p>下載 <a data-rel="zip-link" href="https://github.com/hans950501/UL0501/releases/download/v0.1.0/AzurLaneBot-v0.1.0-win64.zip"><code data-rel="zip-name">AzurLaneBot-v0.1.0-win64.zip</code></a>，解壓縮到任意資料夾（例如 <code>D:\AzurLaneBot</code>）。</p>
+            </li>
+            <li>
+              <h4>設定雷電模擬器</h4>
+              <p>設定 → 其他設定 → ADB 偵錯，改成「開啟本地連線」；解析度用 16:9（1280×720 或 1920×1080）。</p>
+              <p class="note">強烈建議在遊戲設定中開啟「初次獲得艦船時自動鎖定」。</p>
+            </li>
+            <li>
+              <h4>啟動控制台</h4>
+              <p>雙擊 <code>AzurLaneBot.exe</code>，瀏覽器會打開 <code>http://127.0.0.1:8765</code>。黑色視窗是程式本體，關掉它就會停止。</p>
+            </li>
+            <li>
+              <h4>每天自動執行（選用）</h4>
+              <p>在解壓後的資料夾開 PowerShell，執行：</p>
+              <pre><code>powershell -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -Times "00:20,20:00" -Tasks "all"</code></pre>
+              <p>排程會用無視窗的 <code>AzurLaneBotW.exe</code> 在背景執行，不會跳出視窗。</p>
+            </li>
+          </ol>
+        </div>
+        <aside class="side">
+          <div class="card">
+            <h4>Windows 顯示「已保護您的電腦」？</h4>
+            <p>這個 exe 沒有數位簽章，SmartScreen 可能會攔下。請確認是從本頁或 <a href="https://github.com/hans950501/UL0501/releases">GitHub Releases</a> 下載，比對雜湊值後再按「其他資訊 → 仍要執行」。</p>
+            <p class="hash-label">SHA256</p>
+            <code class="hash" data-rel="sha256">949b7d9cd7b352700c7507a48705b3a1df75462b45193e28c121c952d43a5e82</code>
+            <p class="note">PowerShell 檢查：<code>Get-FileHash .\<span data-rel="zip-name">AzurLaneBot-v0.1.0-win64.zip</span></code></p>
+          </div>
+          <div class="card">
+            <h4>更新版本</h4>
+            <p>下載新版解壓縮後，把舊資料夾的 <code>config\config.yaml</code>（和自己採樣的 <code>assets\templates\*.png</code>）複製過去即可。</p>
+          </div>
+          <div class="card">
+            <h4>想用原始碼執行？</h4>
+            <p>安裝 <a href="https://www.python.org/downloads/">Python 3.10+</a>，下載原始碼後雙擊 <code>install.bat</code>，再用 <code>scripts\start_webui.bat</code> 啟動。詳見 <a href="https://github.com/hans950501/UL0501#readme">README</a>。</p>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
   <section>
     <div class="wrap">
       <h2>功能</h2>
@@ -43,31 +98,30 @@
         <article><h3>🛡️ 大艦隊後勤</h3><p>強化部件依部位與 T1–T3 細分，用黑白名單管理，白名單可拖曳排序。</p></article>
         <article><h3>🍛 後宅 · 🏆 演習 · ☄️ META · 🛒 商店</h3><p>自訂食物順序、演習戰力上限與保留次數、META 擇高支援、軍火商店外觀箱開關。</p></article>
         <article><h3>🧹 船塢整理</h3><p>船塢滿了先強化再安全退役，多重保護條件。</p></article>
-        <article><h3>🌊 大型作戰</h3><p>情報每日任務、港口補給、行動力箱、隱秘／深淵海域、塞壬要塞，以及侵蝕 1–6 循環。</p></article>
+        <article><h3>🌊 大型作戰與大世界商店</h3><p>情報每日任務、港口補給、行動力箱、隱秘／深淵海域、塞壬要塞、侵蝕 1–6 循環，以及 Gear Lab 與港口商店自動購買。</p></article>
       </div>
     </div>
   </section>
 
-  <section class="install">
+  <section class="status">
     <div class="wrap">
-      <h2>三步驟開始</h2>
-      <ol class="steps">
-        <li>
-          <h3>準備環境</h3>
-          <p>安裝 <a href="https://www.python.org/downloads/">Python 3.10 以上</a>（安裝時勾選 <em>Add Python to PATH</em>）。雷電模擬器：設定 → 其他設定 → ADB 偵錯，改成「開啟本地連線」，解析度用 16:9（1280×720 或 1920×1080）。</p>
-          <p class="note">強烈建議在遊戲設定中開啟「初次獲得艦船時自動鎖定」。</p>
-        </li>
-        <li>
-          <h3>下載並安裝</h3>
-          <p>下載 ZIP 解壓縮（或 <code>git clone</code>），雙擊根目錄的 <code>install.bat</code>。它會建立虛擬環境、安裝相依套件，並偵測雷電模擬器。</p>
-        </li>
-        <li>
-          <h3>啟動</h3>
-          <p>雙擊 <code>scripts\start_webui.bat</code>，瀏覽器會打開 <code>http://127.0.0.1:8765</code>。要每天自動執行：</p>
-          <pre><code>powershell -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -Times "00:20,20:00" -Tasks "all"</code></pre>
-          <p>之後更新版本雙擊 <code>scripts\update.bat</code>，不會覆蓋你的 <code>config/config.yaml</code>。</p>
-        </li>
-      </ol>
+      <h2>目前狀態</h2>
+      <div class="grid two">
+        <article>
+          <h3>v0.1.0 更新重點</h3>
+          <ul>
+            <li>第一個正式版：Windows 免安裝版，內含 Python 與 OCR 模型</li>
+            <li>修正：活動總覽頁的「每月簽到」分頁被誤判為彈窗，導致回不了母港</li>
+            <li>全域零鑽石消費防護（所有對話框與後宅餵食）</li>
+          </ul>
+          <p><a href="https://github.com/hans950501/UL0501/blob/main/CHANGELOG.md">完整變更紀錄 →</a></p>
+        </article>
+        <article>
+          <h3>已知問題</h3>
+          <p>部分每日任務在某些畫面下還無法順利進入或會回報 0 次，例如大型作戰入口、META 支援、困難關卡切換章節、船塢已滿時的處理。修正進度追蹤在 <a href="https://github.com/hans950501/UL0501/issues/5">總規劃 #5</a>。</p>
+          <p class="note">遇到時請附上 <code>logs\screenshots\</code> 的截圖回報，能大幅加快修正。</p>
+        </article>
+      </div>
     </div>
   </section>
 
@@ -75,10 +129,9 @@
     <div class="wrap">
       <h2>回報與參與</h2>
       <div class="grid two">
-        <article><h3>遇到問題</h3><p>開一張 <a href="https://github.com/hans950501/UL0501/issues/new/choose">Issue</a>，附上 <code>logs/screenshots/</code> 裡的截圖和控制台日誌。貼上前請先遮掉指揮官名稱。</p></article>
+        <article><h3>遇到問題</h3><p>開一張 <a href="https://github.com/hans950501/UL0501/issues/new/choose">Issue</a>，附上 <code>logs\screenshots\</code> 裡的截圖和 <code>logs\al_bot.log</code>。貼上前請先遮掉指揮官名稱。</p></article>
         <article><h3>安全問題</h3><p>可能誤花鑽石、控制台可被外部存取這類問題，請走<a href="https://github.com/hans950501/UL0501/security/advisories/new">私下回報</a>，不要開公開 Issue。</p></article>
         <article><h3>想貢獻</h3><p>請先看<a href="https://github.com/hans950501/UL0501/blob/main/CONTRIBUTING.md">貢獻指南</a>。所有 PR 都要通過 CI，而且不能削弱零鑽石防護。</p></article>
-        <article><h3>開發進度</h3><p>目前的工作規劃在 <a href="https://github.com/hans950501/UL0501/issues/5">總規劃 #5</a>。</p></article>
       </div>
     </div>
   </section>
@@ -87,7 +140,7 @@
 <footer>
   <div class="wrap">
     <p>本工具只供個人學習與輔助操作研究使用。使用自動化工具可能違反遊戲服務條款，帳號風險由使用者自行承擔。本專案與遊戲營運商沒有任何關係。</p>
-    <p>MIT License · <a href="https://github.com/hans950501/UL0501">hans950501/UL0501</a></p>
+    <p>MIT License · <a href="https://github.com/hans950501/UL0501">hans950501/UL0501</a> · 目前版本 <span data-rel="tag">v0.1.0</span></p>
   </div>
 </footer>
 </body>
