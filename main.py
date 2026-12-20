@@ -89,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
             "meta_assist",
             "event_shop",
             "dock_cleanup",
+            "opsi_shop",
             "opsi",
         ],
         help="立即無頭執行指定任務並結束",

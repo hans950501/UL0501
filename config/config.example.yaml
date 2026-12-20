@@ -39,6 +39,7 @@ schedule:
   run_pvp: true
   run_meta_assist: true
   run_event_shop: true
+  run_opsi_shop: true
   run_opsi: true
   opsi_times:
     - '00:20'
@@ -191,6 +192,46 @@ dock_cleanup:
     keep_meta: true
     keep_level_min: 2
     keep_keywords: []
+
+opsi_shop:
+  enabled: true
+  visit_all_four_ports: true
+  priority_order:
+    - 'ur_design_plan'
+    - 't4_general'
+    - 't4_aircraft'
+    - 't4_main_gun'
+    - 't4_torpedo'
+    - 't4_aa_gun'
+    - 'gear_lab_gold_mat'
+    - 'abyssal_logger'
+    - 'obscure_logger'
+    - 'ssr_design_plan'
+    - 'gear_lab_purple_mat'
+    - 'ap_box'
+    - 'tuning_sample'
+    - 't3_parts'
+    - 'ssr_cat_box'
+    - 'meta_crystal'
+    - 'repair_kit'
+    - 'coin_clear_all'
+  enabled_items:
+    - 'ur_design_plan'
+    - 't4_general'
+    - 't4_aircraft'
+    - 't4_main_gun'
+    - 't4_torpedo'
+    - 't4_aa_gun'
+    - 'gear_lab_gold_mat'
+    - 'abyssal_logger'
+    - 'obscure_logger'
+    - 'ssr_design_plan'
+    - 'gear_lab_purple_mat'
+    - 'ap_box'
+    - 'tuning_sample'
+    - 't3_parts'
+  custom_buy_keywords: []
+  max_purchases_per_port: 16
 
 opsi:
   enabled: true

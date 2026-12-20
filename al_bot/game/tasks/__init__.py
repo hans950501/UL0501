@@ -8,6 +8,7 @@ from al_bot.game.tasks.dock_cleanup import DockCleanupTask
 from al_bot.game.tasks.event_shop import EventShopTask
 from al_bot.game.tasks.meta_assist import MetaAssistTask
 from al_bot.game.tasks.opsi import OperationSirenTask
+from al_bot.game.tasks.opsi_shop import OpsiShopTask
 from al_bot.game.tasks.pvp import DailyPvpTask
 from al_bot.game.tasks.research import ResearchTask
 
@@ -21,6 +22,7 @@ __all__ = [
     "EventShopTask",
     "MetaAssistTask",
     "OperationSirenTask",
+    "OpsiShopTask",
     "ResearchTask",
     "TaskResult",
 ]

@@ -24,6 +24,48 @@ RESEARCH_TYPES: list[dict[str, str]] = [
     {"id": "cube_project", "label": "消耗心智魔方研究（H 系列）"},
 ]
 
+# 大世界港口商店可自訂掃貨之標準項目（專為裝備強化 +13 與裝備研發設計）
+OPSI_SHOP_ITEMS: list[dict[str, str]] = [
+    {"id": "ur_design_plan", "label": "🌈 彩裝備設計圖（UR / 特種裝備設計圖）"},
+    {"id": "t4_general", "label": "🔧 T4 通用強化部件（+13 金通用菜）"},
+    {"id": "t4_aircraft", "label": "✈️ T4 艦載機強化部件（+13 金飛機菜）"},
+    {"id": "t4_main_gun", "label": "💥 T4 主砲強化部件（+13 金主砲菜）"},
+    {"id": "t4_torpedo", "label": "🚀 T4 魚雷強化部件（+13 金魚雷菜）"},
+    {"id": "t4_aa_gun", "label": "🛡️ T4 防空砲強化部件（+13 金防空菜）"},
+    {"id": "gear_lab_gold_mat", "label": "🥇 金色裝備研發素材（電子元件/合金/炸藥/耐壓殼等）"},
+    {"id": "abyssal_logger", "label": "👹 塞壬深淵座標記錄儀（打王刷大量研發素材/金菜）"},
+    {"id": "obscure_logger", "label": "🗺️ 塞壬隱秘座標記錄儀（清隱秘海域刷素材）"},
+    {"id": "ssr_design_plan", "label": "📐 金裝備設計圖（SSR 裝備研發設計圖）"},
+    {"id": "gear_lab_purple_mat", "label": "🟣 紫色裝備研發素材（基礎電子元件/特種鋼等）"},
+    {"id": "ap_box", "label": "⚡ 行動力儲備箱（EN 補給箱，刷更多素材圖）"},
+    {"id": "tuning_sample", "label": "📊 適性樣本（拉高攻擊/耐久/恢復適性）"},
+    {"id": "t3_parts", "label": "🔩 T3 紫色強化部件（+10 裝備強化紫菜）"},
+    {"id": "ssr_cat_box", "label": "🐱 SSR 指揮喵金箱"},
+    {"id": "meta_crystal", "label": "🔥 META 強化結晶 / 信標素材"},
+    {"id": "repair_kit", "label": "🩹 大世界維修箱（通常不需購買）"},
+    {"id": "coin_clear_all", "label": "🧹 其他低價黃幣清倉雜物（防有限池卡格子）"},
+]
+
+# 系統推薦（老萌新裝備強化 & 裝備研發專精預設清單）
+OPSI_SHOP_RECOMMENDED_ENABLED: list[str] = [
+    "ur_design_plan",
+    "t4_general",
+    "t4_aircraft",
+    "t4_main_gun",
+    "t4_torpedo",
+    "t4_aa_gun",
+    "gear_lab_gold_mat",
+    "abyssal_logger",
+    "obscure_logger",
+    "ssr_design_plan",
+    "gear_lab_purple_mat",
+    "ap_box",
+    "tuning_sample",
+    "t3_parts",
+]
+
+DEFAULT_OPSI_SHOP_ORDER: list[str] = [item["id"] for item in OPSI_SHOP_ITEMS]
+
 # 大艦隊後勤細分提交項目清單（所有部件依部位與 T3/T2/T1 拆開，食物統一為一項）
 GUILD_LOGISTICS_ITEMS: list[str] = [
     "物資",
@@ -105,6 +147,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "run_pvp": True,
         "run_meta_assist": True,
         "run_event_shop": True,  # 普通補給商店（軍火/外觀裝備箱）
+        "run_opsi_shop": True,  # 大世界四港自動掃貨（裝備強化/研發素材）
         "run_opsi": True,
         "opsi_times": ["00:20", "20:00"],
     },
@@ -230,6 +273,14 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "keep_level_min": 2,  # 等級 >= 此值（預設 Lv.2 以上，僅退 Lv.1 新撈重複船）不退役
             "keep_keywords": [],  # 自訂額外保護船名關鍵字（逗號分隔）
         },
+    },
+    "opsi_shop": {
+        "enabled": True,
+        "visit_all_four_ports": True,  # 自動巡航四大藍港（紐約港/利物浦/直布羅陀/聖彼得堡）掃貨
+        "priority_order": copy.deepcopy(DEFAULT_OPSI_SHOP_ORDER),
+        "enabled_items": copy.deepcopy(OPSI_SHOP_RECOMMENDED_ENABLED),
+        "custom_buy_keywords": [],  # 玩家可額外自訂想買的特定裝備研發材料名稱
+        "max_purchases_per_port": 16,
     },
     "opsi": {
         "enabled": True,

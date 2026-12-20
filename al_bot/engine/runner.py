@@ -24,6 +24,7 @@ from al_bot.game.tasks import (
     EventShopTask,
     MetaAssistTask,
     OperationSirenTask,
+    OpsiShopTask,
     ResearchTask,
     TaskResult,
 )
@@ -41,6 +42,7 @@ TASK_REGISTRY: dict[str, type[BaseTask]] = {
     "meta_assist": MetaAssistTask,
     "event_shop": EventShopTask,
     "dock_cleanup": DockCleanupTask,
+    "opsi_shop": OpsiShopTask,
     "opsi": OperationSirenTask,
 }
 
@@ -174,6 +176,7 @@ class BotRunner:
                 "pvp",
                 "meta_assist",
                 "event_shop",
+                "opsi_shop",
                 "opsi",
             ]
         expanded: list[str] = []

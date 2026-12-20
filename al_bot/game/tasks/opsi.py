@@ -471,14 +471,19 @@ class OperationSirenTask(BaseTask):
         return port_actions, daily_missions_done
 
     def _buy_port_shop_items(self) -> int:
-        """依裝備研發素材優先順序採購港口商店物品."""
+        """共用玩家自訂或系統推薦的 opsi_shop 裝備研發與強化清單採購港口商店物品."""
+        from al_bot.game.tasks.opsi_shop import score_opsi_shop_item
+
+        shop_cfg = self.config.get("opsi_shop", {})
         bought = 0
-        for _ in range(8):
+        for _ in range(10):
             img = self.nav.capture()
             boxes = self.vision.ocr.scan(img, roi=(120, 110, 1220, 650))
             scored: list[tuple[int, Any]] = []
             for b in boxes:
-                sc = score_port_shop_item(b.text)
+                sc, _ = score_opsi_shop_item(b.text, shop_cfg)
+                if sc <= 0:
+                    sc = score_port_shop_item(b.text)
                 if sc > 0:
                     scored.append((sc, b))
             if not scored:

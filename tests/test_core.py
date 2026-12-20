@@ -34,6 +34,7 @@ from al_bot.game.tasks.dock_cleanup import (
 from al_bot.game.tasks.event_shop import should_buy_event_item
 from al_bot.game.tasks.meta_assist import MetaCandidate, parse_meta_level, pick_best_meta_candidate
 from al_bot.game.tasks.opsi import score_port_shop_item
+from al_bot.game.tasks.opsi_shop import classify_opsi_shop_item, score_opsi_shop_item
 from al_bot.game.tasks.pvp import PvpOpponent, choose_pvp_opponent
 from al_bot.game.tasks.research import ResearchCandidate, score_research_project
 from al_bot.vision.matcher import ScreenVision
@@ -321,6 +322,41 @@ class TestCoreModules(unittest.TestCase):
             OCRBox("船塢", "船坞", 0.85, 260, 660, 310, 695),
         ]
         self.assertFalse(nav.is_main_page(blank, boxes=blurred_with_notice))
+
+    def test_opsi_shop_recommended_and_custom_rules(self) -> None:
+        from al_bot.config import DEFAULT_CONFIG, DEFAULT_OPSI_SHOP_ORDER, OPSI_SHOP_RECOMMENDED_ENABLED
+
+        shop_cfg = {
+            "priority_order": list(DEFAULT_OPSI_SHOP_ORDER),
+            "enabled_items": list(OPSI_SHOP_RECOMMENDED_ENABLED),
+            "custom_buy_keywords": ["高能電池"],
+        }
+        self.assertEqual(classify_opsi_shop_item("特種裝備設計圖"), "ur_design_plan")
+        self.assertEqual(classify_opsi_shop_item("通用強化部件 T4"), "t4_general")
+        self.assertEqual(classify_opsi_shop_item("艦載機強化部件 T4"), "t4_aircraft")
+        self.assertEqual(classify_opsi_shop_item("塞壬深淵座標記錄儀"), "abyssal_logger")
+        self.assertEqual(classify_opsi_shop_item("大世界維修箱"), "repair_kit")
+
+        sc_custom, id_c = score_opsi_shop_item("高能電池素材", shop_cfg)
+        sc_ur, id_ur = score_opsi_shop_item("特種裝備設計圖", shop_cfg)
+        sc_t4, id_t4 = score_opsi_shop_item("通用強化部件 T4", shop_cfg)
+        sc_repair, _ = score_opsi_shop_item("大世界維修箱", shop_cfg)
+        sc_sold, _ = score_opsi_shop_item("特種裝備設計圖 已售罄", shop_cfg)
+
+        self.assertEqual(id_c, "custom_keyword")
+        self.assertEqual(id_ur, "ur_design_plan")
+        self.assertEqual(id_t4, "t4_general")
+        self.assertGreater(sc_custom, sc_ur)
+        self.assertGreater(sc_ur, sc_t4)
+        # 系統推薦預設排除大世界維修箱，且已售罄為 0
+        self.assertEqual(sc_repair, 0)
+        self.assertEqual(sc_sold, 0)
+
+        # 確認 config.example.yaml 語法完整可解析
+        example_mgr = ConfigManager(Path(r"e:\碧藍\config\config.example.yaml"))
+        self.assertTrue(example_mgr.get("opsi_shop", "enabled"))
+        self.assertIn("ur_design_plan", example_mgr.get("opsi_shop", "enabled_items"))
+        self.assertIn("opsi_shop", DEFAULT_CONFIG)
 
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")

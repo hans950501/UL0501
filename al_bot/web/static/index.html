@@ -355,6 +355,7 @@
         <button class="btn run-btn" onclick="runTasks(['meta_assist'])">☄️ 世界頻道 META</button>
         <button class="btn run-btn" onclick="runTasks(['event_shop'])">🛒 普通補給商店（軍火/外觀箱）</button>
         <button class="btn run-btn" onclick="runTasks(['dock_cleanup'])">🧹 整理船塢（強化+退役）</button>
+        <button class="btn run-btn" onclick="runTasks(['opsi_shop'])">🛍️ 大世界裝備研發掃貨</button>
         <button class="btn run-btn" onclick="runTasks(['opsi'])">🌊 大型作戰</button>
         <button class="btn danger" id="btnStop" onclick="stopRun()" disabled>⏹ 安全停止</button>
       </div>
@@ -408,7 +409,8 @@
         <div class="form-row"><label>包含：每日挑戰 / 困難關卡</label><span><input type="checkbox" id="cfg_sched_raids"> / <input type="checkbox" id="cfg_sched_hard"></span></div>
         <div class="form-row"><label>包含：每日例行 / 軍部研究室</label><span><input type="checkbox" id="cfg_sched_routine"> / <input type="checkbox" id="cfg_sched_research"></span></div>
         <div class="form-row"><label>包含：演習 / 世界頻道 META</label><span><input type="checkbox" id="cfg_sched_pvp"> / <input type="checkbox" id="cfg_sched_meta"></span></div>
-        <div class="form-row"><label>包含：普通補給商店 / 大型作戰</label><span><input type="checkbox" id="cfg_sched_event_shop"> / <input type="checkbox" id="cfg_sched_opsi"></span></div>
+        <div class="form-row"><label>包含：普通補給商店 / 大世界裝備掃貨</label><span><input type="checkbox" id="cfg_sched_event_shop"> / <input type="checkbox" id="cfg_sched_opsi_shop"></span></div>
+        <div class="form-row"><label>包含：大型作戰（大世界清圖）</label><input type="checkbox" id="cfg_sched_opsi"></div>
       </div>
 
       <div class="card">
@@ -578,6 +580,35 @@
         </div>
       </div>
 
+      <!-- 8. 大世界四港自動掃貨（裝備強化 +13 ＆ 裝備研發專精，含一鍵系統推薦與拖曳自訂） -->
+      <div class="card span-2">
+        <h2>🛍️ 大世界四港自動掃貨（裝備強化 +13 ＆ 裝備研發素材專精）</h2>
+        <div class="muted" style="margin-bottom:10px;">
+          專為想專心衝「裝備研發」與「+10/+13 裝備強化」的指揮官設計！不會挑沒關係，直接點 <strong>「✨ 一鍵系統推薦」</strong> 即可自動勾選並排好最划算的裝備研發與 T4 金菜掃貨順序；也可以自由上下拖曳排序與勾選微調。
+        </div>
+        <div class="btn-row" style="margin-bottom:12px;">
+          <button type="button" class="btn primary" onclick="applyOpsiShopPreset('recommended')">✨ 一鍵套用：系統推薦（老萌新裝備強化＆研發）</button>
+          <button type="button" class="btn success" onclick="applyOpsiShopPreset('endgame_t4')">💎 套用：畢業衝 +13 金菜＆彩圖精省版</button>
+          <button type="button" class="btn" onclick="applyOpsiShopPreset('buy_all')">🧹 套用：有限池全搬空（不卡格子）</button>
+        </div>
+        <div class="grid-2" style="margin-bottom:0;">
+          <div>
+            <h3>⚙️ 掃貨行為設定</h3>
+            <div class="form-row"><label>啟用大世界四港裝備研發掃貨</label><input type="checkbox" id="cfg_opsi_shop_enabled"></div>
+            <div class="form-row"><label>自動巡航四大藍港（紐約/利物浦/直布羅陀/聖彼得堡）</label><input type="checkbox" id="cfg_opsi_shop_all_ports"></div>
+            <div class="form-row"><label>單一港口最多採購項數</label><input type="number" id="cfg_opsi_shop_max" min="1" max="30"></div>
+            <div class="form-row"><label>額外自訂必買材料關鍵字 (逗號分隔)</label><input type="text" id="cfg_opsi_shop_custom" placeholder="例如：高能電池, 實驗合金"></div>
+            <div class="muted" style="margin-top:8px;">
+              💡 系統會自動略過「已售罄」與「鑽石」商品，代幣不足時也會安全取消並繼續檢查下一項。
+            </div>
+          </div>
+          <div>
+            <h3>📋 掃貨優先順序清單（↕ 上下拖曳排序，勾選＝要買）</h3>
+            <div id="opsiShopSortable" class="sortable-list" style="max-height: 360px;"></div>
+          </div>
+        </div>
+      </div>
+
       <!-- 7. 船塢已滿自動整理方案（白色優先可強化多船接力 -> 安全條件退役） -->
       <div class="card span-2">
         <h2>🧹 船塢已滿執行方案（白色優先篩選「可強化」接力強化 ➔ 其餘依條件安全退役）</h2>
@@ -676,6 +707,11 @@ let researchDisabled = new Set();
 let guildAllItems = [];      // [itemName, ...]
 let guildWhitelist = [];     // [itemName, ...] (不含黑名單)
 let guildBlacklist = new Set();
+
+let opsiShopMeta = [];       // [{id, label}]
+let opsiShopRecommended = [];// [id, ...]
+let opsiShopOrder = [];      // [id, ...]
+let opsiShopEnabled = new Set();
 
 function toast(msg) {
   const el = document.getElementById('toast');
@@ -808,6 +844,54 @@ function toggleGuildBlacklist(item, isBlacklisted) {
   renderGuildLists();
 }
 
+function renderOpsiShopSortable() {
+  const box = document.getElementById('opsiShopSortable');
+  const labelMap = Object.fromEntries(opsiShopMeta.map(x => [x.id, x.label]));
+  box.innerHTML = opsiShopOrder.map((id, idx) => {
+    const checked = opsiShopEnabled.has(id);
+    return `
+      <div class="sortable-item ${checked ? '' : 'disabled-row'}" draggable="true" data-id="${id}">
+        <div class="sortable-left">
+          <span class="drag-handle" title="拖曳調整購買優先順序">☰</span>
+          <span class="rank-pill">#${idx + 1}</span>
+          <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleOpsiShopItem('${id}', this.checked)">
+          <span>${escapeHtml(labelMap[id] || id)}</span>
+        </div>
+        <div class="move-btns">
+          <button type="button" class="move-btn" onclick="moveItem(opsiShopOrder, ${idx}, -1, renderOpsiShopSortable)">▲</button>
+          <button type="button" class="move-btn" onclick="moveItem(opsiShopOrder, ${idx}, 1, renderOpsiShopSortable)">▼</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+  bindDragEvents(box, opsiShopOrder, renderOpsiShopSortable);
+}
+
+function toggleOpsiShopItem(id, checked) {
+  if (checked) opsiShopEnabled.add(id);
+  else opsiShopEnabled.delete(id);
+  renderOpsiShopSortable();
+}
+
+function applyOpsiShopPreset(preset) {
+  const allIds = opsiShopMeta.map(x => x.id);
+  opsiShopOrder = [...allIds];
+  if (preset === 'recommended') {
+    opsiShopEnabled = new Set(opsiShopRecommended);
+    toast('已套用「系統推薦（老萌新裝備強化＆研發專精）」！記得按儲存生效');
+  } else if (preset === 'endgame_t4') {
+    opsiShopEnabled = new Set([
+      'ur_design_plan', 't4_general', 't4_aircraft', 't4_main_gun', 't4_torpedo', 't4_aa_gun',
+      'gear_lab_gold_mat', 'abyssal_logger', 'obscure_logger', 'ap_box'
+    ]);
+    toast('已套用「畢業衝 +13 金菜＆彩圖精省版」！記得按儲存生效');
+  } else if (preset === 'buy_all') {
+    opsiShopEnabled = new Set(allIds);
+    toast('已套用「有限池全搬空模式」！記得按儲存生效');
+  }
+  renderOpsiShopSortable();
+}
+
 function moveItem(arr, idx, delta, renderFn) {
   const target = idx + delta;
   if (target < 0 || target >= arr.length) return;
@@ -931,6 +1015,8 @@ async function loadConfig() {
   const meta = c._meta || {};
   researchMeta = meta.research_types || [];
   guildAllItems = meta.guild_items || [];
+  opsiShopMeta = meta.opsi_shop_items || [];
+  opsiShopRecommended = meta.opsi_shop_recommended || [];
 
   // Emulator & Runtime
   document.getElementById('cfg_ldplayer_dir').value = c.emulator.ldplayer_dir || '';
@@ -953,6 +1039,7 @@ async function loadConfig() {
   document.getElementById('cfg_sched_pvp').checked = !!c.schedule.run_pvp;
   document.getElementById('cfg_sched_meta').checked = !!c.schedule.run_meta_assist;
   document.getElementById('cfg_sched_event_shop').checked = !!c.schedule.run_event_shop;
+  document.getElementById('cfg_sched_opsi_shop').checked = c.schedule.run_opsi_shop !== false;
   document.getElementById('cfg_sched_opsi').checked = !!c.schedule.run_opsi;
 
   // Daily Raids
@@ -1064,6 +1151,18 @@ async function loadConfig() {
   document.getElementById('cfg_dock_keep_sr').checked = !!kr.keep_rarity_sr;
   document.getElementById('cfg_dock_keep_r').checked = !!kr.keep_rarity_r;
   document.getElementById('cfg_dock_keep_meta').checked = kr.keep_meta !== false;
+
+  // 大世界四港裝備研發掃貨
+  const os = c.opsi_shop || {};
+  document.getElementById('cfg_opsi_shop_enabled').checked = os.enabled !== false;
+  document.getElementById('cfg_opsi_shop_all_ports').checked = os.visit_all_four_ports !== false;
+  document.getElementById('cfg_opsi_shop_max').value = os.max_purchases_per_port ?? 16;
+  document.getElementById('cfg_opsi_shop_custom').value = (os.custom_buy_keywords || []).join(', ');
+  const osKnown = opsiShopMeta.map(x => x.id);
+  opsiShopOrder = (os.priority_order || []).filter(id => osKnown.includes(id));
+  osKnown.forEach(id => { if (!opsiShopOrder.includes(id)) opsiShopOrder.push(id); });
+  opsiShopEnabled = new Set(os.enabled_items || opsiShopRecommended);
+  renderOpsiShopSortable();
 }
 
 async function saveConfig() {
@@ -1092,6 +1191,7 @@ async function saveConfig() {
       run_pvp: document.getElementById('cfg_sched_pvp').checked,
       run_meta_assist: document.getElementById('cfg_sched_meta').checked,
       run_event_shop: document.getElementById('cfg_sched_event_shop').checked,
+      run_opsi_shop: document.getElementById('cfg_sched_opsi_shop').checked,
       run_opsi: document.getElementById('cfg_sched_opsi').checked,
     },
     daily_raids: {
@@ -1183,6 +1283,14 @@ async function saveConfig() {
         keep_level_min: parseInt(document.getElementById('cfg_dock_keep_lv').value || '2', 10),
         keep_keywords: splitList(document.getElementById('cfg_dock_keep_kws').value),
       },
+    },
+    opsi_shop: {
+      enabled: document.getElementById('cfg_opsi_shop_enabled').checked,
+      visit_all_four_ports: document.getElementById('cfg_opsi_shop_all_ports').checked,
+      max_purchases_per_port: parseInt(document.getElementById('cfg_opsi_shop_max').value || '16', 10),
+      custom_buy_keywords: splitList(document.getElementById('cfg_opsi_shop_custom').value),
+      priority_order: [...opsiShopOrder],
+      enabled_items: [...opsiShopEnabled],
     },
     opsi: {
       enabled: document.getElementById('cfg_opsi_enabled').checked,

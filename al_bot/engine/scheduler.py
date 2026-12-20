@@ -74,6 +74,8 @@ class DailyScheduler:
             tasks.append("meta_assist")
         if cfg.get("run_event_shop", False):
             tasks.append("event_shop")
+        if cfg.get("run_opsi_shop", True):
+            tasks.append("opsi_shop")
         if cfg.get("run_opsi", True):
             opsi_times = [t.strip() for t in (cfg.get("opsi_times") or []) if str(t).strip()]
             if not opsi_times or hhmm in opsi_times:

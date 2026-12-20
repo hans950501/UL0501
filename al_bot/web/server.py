@@ -9,7 +9,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from al_bot.config import ConfigManager, GUILD_LOGISTICS_ITEMS, RESEARCH_TYPES
+from al_bot.config import (
+    ConfigManager,
+    GUILD_LOGISTICS_ITEMS,
+    OPSI_SHOP_ITEMS,
+    OPSI_SHOP_RECOMMENDED_ENABLED,
+    RESEARCH_TYPES,
+)
 from al_bot.engine.runner import BotRunner
 from al_bot.engine.scheduler import DailyScheduler
 from al_bot.logger import get_logger, memory_log_handler
@@ -82,6 +88,8 @@ def _make_handler(ctx: _AppContext):
                             "_meta": {
                                 "research_types": RESEARCH_TYPES,
                                 "guild_items": GUILD_LOGISTICS_ITEMS,
+                                "opsi_shop_items": OPSI_SHOP_ITEMS,
+                                "opsi_shop_recommended": OPSI_SHOP_RECOMMENDED_ENABLED,
                             },
                         }
                     )
