@@ -371,7 +371,9 @@ class TestCoreModules(unittest.TestCase):
         self.assertEqual(sc_sold, 0)
 
         # 確認 config.example.yaml 語法完整可解析
-        example_mgr = ConfigManager(Path(r"e:\碧藍\config\config.example.yaml"))
+        example_path = Path(__file__).resolve().parent.parent / "config" / "config.example.yaml"
+        self.assertTrue(example_path.exists(), example_path)
+        example_mgr = ConfigManager(example_path)
         self.assertTrue(example_mgr.get("opsi_shop", "enabled"))
         self.assertIn("ur_design_plan", example_mgr.get("opsi_shop", "enabled_items"))
         self.assertIn("opsi_shop", DEFAULT_CONFIG)
