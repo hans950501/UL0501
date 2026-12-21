@@ -36,6 +36,7 @@ from al_bot.game.tasks.daily_routine import (
     build_tactical_grid_candidates,
     choose_tactical_book,
     extract_level_from_text,
+    resolve_dorm_food_slot,
     score_commission_card,
     score_guild_submission,
 )
@@ -1023,6 +1024,20 @@ class TestCoreModules(unittest.TestCase):
         btn = find_quick_battle_button(vis, blank, raid_boxes)
         assert btn is not None
         self.assertEqual(btn.text, "快速挑戰3次")
+
+    def test_dorm_food_slot_exact_mapping(self) -> None:
+        """實測後宅顯示『食物1000..20000』，須精準區分 1000 vs 10000 並點圖示中央."""
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        vis = ScreenVision()
+        food_boxes = [
+            OCRBox("食物1000", "食物1000", 0.99, 400, 495, 476, 525),
+            OCRBox("食物3000", "食物3000", 0.99, 650, 495, 726, 525),
+            OCRBox("食物5000", "食物5000", 0.99, 775, 495, 851, 525),
+            OCRBox("食物10000", "食物10000", 0.99, 895, 495, 979, 525),
+        ]
+        self.assertEqual(resolve_dorm_food_slot("氧氣可樂", food_boxes, vis.ocr, blank), (438, 445))
+        self.assertEqual(resolve_dorm_food_slot("魚雷天婦羅", food_boxes, vis.ocr, blank), (688, 445))
+        self.assertEqual(resolve_dorm_food_slot("海軍咖哩", food_boxes, vis.ocr, blank), (813, 445))
 
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")

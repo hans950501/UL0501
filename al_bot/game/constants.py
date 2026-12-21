@@ -74,9 +74,9 @@ POS = {
     "campaign_mode_toggle": (115, 665),# 主線左下「困難/普通」模式切換鈕
     "sortie_max_btn": (919, 294),      # 連續作戰彈窗「MAX」按鈕
 
-    # 後宅常用點位
-    "dorm_feed_btn": (255, 655),    # 後宅左下角「食量」按鈕（實測 20261221_002748 截圖）
-    "dorm_curry_slot": (420, 470),  # 食物列表中的海軍咖哩/氧氣可樂位
+    # 後宅常用點位（實測 20261221_0844 影片校準 1280x720）
+    "dorm_feed_btn": (255, 655),    # 後宅左下角「食量」按鈕
+    "dorm_curry_slot": (813, 445),  # 海軍咖哩（食物5000）圖示中央，避開右上角 + 補買鈕
     "dorm_collect_1": (360, 290),
     "dorm_collect_2": (640, 310),
     "dorm_collect_3": (900, 290),
@@ -249,8 +249,8 @@ KW = {
     "dock_filter": ("篩選", "FILTER", "篩選欄", "排序"),
     "dock_can_enhance": ("可強化",),
     "dock_enhance_tab": ("強化",),
-    "dock_enhance_fill": ("一鍵填入", "一鍵選擇", "自動填入"),
-    "dock_enhance_confirm": ("強化", "確定強化"),
+    "dock_enhance_fill": ("推薦", "ADVICE", "一鍵填入", "一鍵選擇", "自動填入"),
+    "dock_enhance_confirm": ("強化", "ENHANCE", "確定強化"),
     "dock_enhance_maxed": ("已達上限", "強化上限", "屬性已滿", "無法繼續強化", "無可強化"),
     "dock_no_material": ("沒有可用", "無可用", "材料不足", "艦船不足", "沒有可選"),
     "retire_tab": ("退役",),
