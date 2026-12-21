@@ -146,7 +146,8 @@ class EventShopTask(BaseTask):
 
     def _enter_supply_shop(self) -> bool:
         """從母港進入普通補給商店（補給 -> 軍火商店 / 補給商店）."""
-        self.nav.return_to_main()
+        if not self.nav.return_to_main():
+            return False
         shop = self.nav.find_and_tap(
             template_name="btn_main_shop",
             keywords=KW["shop_entry"],
@@ -168,4 +169,14 @@ class EventShopTask(BaseTask):
         )
         if tab:
             self.device.sleep(1.5)
+        chk_img = self.nav.capture()
+        chk_boxes = self.vision.ocr.scan(chk_img)
+        if self.nav.is_dorm_page(chk_img, chk_boxes) or self.nav.is_main_page(chk_img, chk_boxes):
+            logger.warning("未確認進入普通補給商店（仍在後宅/母港），已中止避免誤點")
+            self.nav.save_debug_screenshot("supply_shop_wrong_page", chk_img)
+            return False
+        if self.vision.ocr.find_first(chk_img, KW["supply_shop_markers"], boxes=chk_boxes) is None:
+            logger.warning("未偵測到補給商店特徵文字，已中止避免誤點")
+            self.nav.save_debug_screenshot("supply_shop_enter_failed", chk_img)
+            return False
         return True

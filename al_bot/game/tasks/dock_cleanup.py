@@ -299,7 +299,8 @@ class DockCleanupTask(BaseTask):
         return ships_used, total_enhances
 
     def _open_dock_and_filter_enhanceable(self) -> bool:
-        self.nav.return_to_main()
+        if not self.nav.return_to_main():
+            return False
         dock = self.nav.find_and_tap(
             template_name="btn_main_dock",
             keywords=KW["dock_entry"],
@@ -311,6 +312,11 @@ class DockCleanupTask(BaseTask):
         if dock is None:
             return False
         self.device.sleep(1.8)
+        dock_img = self.nav.capture()
+        dock_boxes = self.vision.ocr.scan(dock_img)
+        if self.nav.is_main_page(dock_img, dock_boxes):
+            logger.warning("點擊船塢後仍停留在母港，中止篩選")
+            return False
 
         # 點擊右上「篩選」按鈕（實測座標 1127, 30）
         flt = self.nav.find_and_tap(
@@ -431,7 +437,8 @@ class DockCleanupTask(BaseTask):
         return total_retired
 
     def _enter_retire_page(self) -> bool:
-        self.nav.return_to_main()
+        if not self.nav.return_to_main():
+            return False
         build = self.nav.find_and_tap(
             template_name="btn_main_build",
             keywords=KW["build_entry"],
@@ -443,6 +450,11 @@ class DockCleanupTask(BaseTask):
         if build is None:
             return False
         self.device.sleep(1.8)
+        b_img = self.nav.capture()
+        b_boxes = self.vision.ocr.scan(b_img)
+        if self.nav.is_main_page(b_img, b_boxes):
+            logger.warning("點擊建造後仍停留在母港，中止退役")
+            return False
 
         retire_tab = self.nav.find_and_tap(
             template_name="btn_retire_tab",

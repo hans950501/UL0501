@@ -9,7 +9,10 @@ from __future__ import annotations
 POS = {
     # 通用導航按鈕
     "top_back": (58, 48),           # 左上角返回鍵
-    "top_home": (1234, 34),         # 右上角回主頁（房子圖示）
+    "top_home": (1234, 34),         # 右上角回主頁（房子圖示；注意後宅此處是「目前樓層 1F」，嚴禁點擊！）
+    "dorm_back": (62, 50),          # 後宅左上角黃色 < 返回鍵
+    "room_blank": (220, 220),       # 3D 角色互動房左上安全牆面（推進對話且避開中央角色）
+    "living_dismiss": (50, 360),    # 生活區彈窗左側安全邊緣（關閉彈窗且避開右側「宿舍計劃」）
     "safe_blank": (640, 685),       # 下方安全空白處（關閉獲得道具/點擊繼續）
     "center": (640, 360),           # 畫面正中央
     "popup_close_x": (1203, 93),    # 新版 UI 活動/系統公告彈窗右上角關閉 X
@@ -64,7 +67,7 @@ POS = {
     "daily_quick_battle": (1060, 610),
 
     # 後宅常用點位
-    "dorm_feed_btn": (150, 610),    # 後宅左下角「食物」按鈕
+    "dorm_feed_btn": (255, 655),    # 後宅左下角「食量」按鈕（實測 20261221_002748 截圖）
     "dorm_curry_slot": (420, 470),  # 食物列表中的海軍咖哩/氧氣可樂位
     "dorm_collect_1": (360, 290),
     "dorm_collect_2": (640, 310),
@@ -99,6 +102,8 @@ ROI_REGIONS = {
     "center_dialog": (240, 140, 1040, 600),
     "dialog_buttons": (280, 420, 1000, 620),
     "main_battle_area": (1100, 420, 1275, 605),
+    # 生活區彈窗僅涵蓋左側「學院 / 後宅」安全區域，嚴禁點擊右側 x>=960 的「養成計劃 / 宿舍計劃」
+    "living_safe_cards": (100, 320, 620, 620),
     "main_mail_red_dot": (1020, 12, 1088, 60),
     "main_mission_red_dot": (860, 640, 965, 715),
     "main_guild_red_dot": (1160, 640, 1275, 715),
@@ -115,6 +120,8 @@ ROI_REGIONS = {
 KW = {
     # 主頁辨識特徵
     "main_page_markers": ("出擊", "建造", "編隊", "船塢", "大艦隊", "生活區", "任務", "科研"),
+    "main_bottom_markers": ("商店", "船塢", "倉庫", "生活區", "科研", "任務", "建造", "大艦隊"),
+    "battle_menu_markers": ("主線", "大型作戰", "每日任務", "委託任務", "演習", "作戰檔案", "WEIGH ANCHOR"),
     "battle_entry": ("出擊",),
     "daily_raid_entry": ("每日任務", "每日挑戰", "每日"),
     "opsi_entry": ("大型作戰", "OPERATION"),
@@ -135,7 +142,7 @@ KW = {
     "reconnect": ("重新連接", "網路異常", "連接中斷", "連線中斷", "重連", "重試"),
 
     # 保護與警告
-    "dock_full": ("船塢已滿", "船位不足", "船塢空間不足", "整理船塢", "船塢上限"),
+    "dock_full": ("船塢已滿", "船位不足", "船塢空間不足", "整理船塢", "船塢上限", "擴充船塢"),
     "oil_empty": ("石油不足", "燃料不足"),
     "ap_empty": ("行動力不足", "體力不足", "是否使用行動力"),
 
@@ -160,6 +167,8 @@ KW = {
     "commission_oil": ("石油", "燃料"),
 
     "living_area": ("生活區",),
+    "living_overlay_markers": ("養成計劃", "宿舍計劃", "指揮喵", "島嶼計劃"),
+    "interactive_room_markers": ("隱藏",),
     "living_academy": ("學院", "ACADEMY"),
     "tactical_class": ("戰術學院", "技能書"),
     "tactical_continue": ("繼續學習", "繼續訓練", "開始訓練", "開始學習"),
@@ -170,7 +179,8 @@ KW = {
     "tactical_blue_book": ("T1", "藍"),
 
     "dorm_entry": ("後宅", "DORM"),
-    "dorm_food": ("食物", "存糧", "補給"),
+    "dorm_markers": ("目前樓層", "舒適度", "食量"),
+    "dorm_food": ("食量", "食物", "存糧", "補給"),
     "dorm_collect": ("領取", "收取"),
 
     "guild_entry": ("大艦隊",),
@@ -185,6 +195,7 @@ KW = {
     # 軍部科研室（科研）
     "research_entry": ("科研", "研發", "ACADEMY"),
     "research_lab": ("軍部科研室", "軍部研究室", "科研項目"),
+    "research_room_markers": ("軍部科研室", "研發選項", "點擊刷新", "定向研發", "魔方解析", "資金募集", "研究委託"),
     "research_start": ("開始研究", "開始研發", "啟動"),
     "research_refresh": ("點擊刷新", "刷新", "免費刷新"),
     "research_free": ("免費", "研究委託", "基礎研究", "數據收集", "無消耗"),
@@ -209,6 +220,7 @@ KW = {
     # 普通補給商店（軍火）
     "shop_entry": ("商店", "補給", "補給商店"),
     "event_shop_tab": ("補給商店", "軍火", "SUPPLY STORE"),
+    "supply_shop_markers": ("補給商店", "補給道具", "軍火", "月度商店", "明石精選", "換裝商店", "已售罄"),
     "shop_exchange": ("購買", "兌換", "確認購買"),
 
     # 船塢整理（可強化篩選 + 安全退役）

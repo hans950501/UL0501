@@ -288,7 +288,8 @@ class DailyRoutineTask(BaseTask):
     # ------------------------------------------------------------------
     def _run_commission(self, rules: dict[str, Any]) -> str:
         logger.info("【每日例行】開始依自訂規則處理軍事委託...")
-        self.nav.return_to_main()
+        if not self.nav.return_to_main():
+            return "未回到母港"
 
         if not self.nav.open_battle_menu():
             return "無法進入出擊頁"
@@ -302,7 +303,8 @@ class DailyRoutineTask(BaseTask):
             label="進入委託介面",
         )
         if hit is None:
-            self.nav.return_to_main()
+            if not self.nav.return_to_main():
+                return "未回到母港"
             self.device.tap(*POS["main_shortcut_tab"], label="展開左側快捷欄")
             self.device.sleep(1.0)
             hit = self.nav.find_and_tap(
@@ -314,7 +316,13 @@ class DailyRoutineTask(BaseTask):
             if hit is None:
                 return "未找到委託入口"
 
-        self.device.sleep(1.5)
+        self.device.sleep(1.8)
+        chk_img = self.nav.capture()
+        chk_boxes = self.vision.ocr.scan(chk_img)
+        if self.nav.is_battle_menu(chk_img, chk_boxes) or self.nav.is_main_page(chk_img, chk_boxes):
+            logger.warning("點擊委託入口後仍停留在出擊頁/母港，中止委託任務避免誤點")
+            self.nav.save_debug_screenshot("commission_enter_failed", chk_img)
+            return "未進入委託頁"
         claimed = 0
         dispatched = 0
 
@@ -739,6 +747,16 @@ class DailyRoutineTask(BaseTask):
             return "未找到後宅入口"
 
         self.device.sleep(2.5)
+        dorm_chk = self.nav.capture()
+        dorm_boxes = self.vision.ocr.scan(dorm_chk)
+        if self.nav.handle_common_popups(dorm_chk, dorm_boxes):
+            self.device.sleep(1.0)
+            dorm_chk = self.nav.capture()
+            dorm_boxes = self.vision.ocr.scan(dorm_chk)
+        if not self.nav.is_dorm_page(dorm_chk, dorm_boxes):
+            logger.warning("未確認進入後宅介面，中止後宅操作避免誤點其他頁面")
+            self.nav.save_debug_screenshot("dorm_enter_failed", dorm_chk)
+            return "未進入後宅"
         for _ in range(3):
             img = self.nav.capture()
             boxes = self.vision.ocr.scan(img)
@@ -759,7 +777,7 @@ class DailyRoutineTask(BaseTask):
         feed_btn = self.nav.find_and_tap(
             template_name="btn_dorm_food",
             keywords=KW["dorm_food"],
-            roi=(0, 500, 420, 720),
+            roi=(140, 580, 380, 715),
             fallback_pos=POS["dorm_feed_btn"],
             timeout=4.0,
             label="後宅食物選單",
@@ -807,7 +825,8 @@ class DailyRoutineTask(BaseTask):
     # ------------------------------------------------------------------
     def _run_guild(self, rules: dict[str, Any]) -> str:
         logger.info("【每日例行】開始依白名單/黑名單規則檢查大艦隊...")
-        self.nav.return_to_main()
+        if not self.nav.return_to_main():
+            return "未回到母港"
         hit = self.nav.find_and_tap(
             template_name="btn_main_guild",
             keywords=KW["guild_entry"],
@@ -909,7 +928,8 @@ class DailyRoutineTask(BaseTask):
     # ------------------------------------------------------------------
     def _run_missions(self) -> str:
         logger.info("【每日例行】開始領取任務獎勵...")
-        self.nav.return_to_main()
+        if not self.nav.return_to_main():
+            return "未回到母港"
         hit = self.nav.find_and_tap(
             template_name="btn_main_missions",
             keywords=KW["mission_entry"],
@@ -950,7 +970,8 @@ class DailyRoutineTask(BaseTask):
     # ------------------------------------------------------------------
     def _run_mail(self) -> str:
         logger.info("【每日例行】開始檢查郵件...")
-        self.nav.return_to_main()
+        if not self.nav.return_to_main():
+            return "未回到母港"
         img = self.nav.capture()
         if not self.vision.has_red_dot(img, ROI_REGIONS["main_mail_red_dot"]):
             logger.info("郵件無未讀紅點，略過")
@@ -984,8 +1005,10 @@ class DailyRoutineTask(BaseTask):
         *,
         fallback_pos: tuple[int, int] | None = None,
     ) -> bool:
-        self.nav.return_to_main()
-        self.nav.find_and_tap(
+        if not self.nav.return_to_main():
+            logger.warning("未能回到母港，中止進入生活區子頁面[%s]", label)
+            return False
+        living = self.nav.find_and_tap(
             template_name="btn_main_living",
             keywords=KW["living_area"],
             roi=ROI_REGIONS["bottom_bar"],
@@ -993,10 +1016,23 @@ class DailyRoutineTask(BaseTask):
             timeout=5.0,
             label="展開生活區",
         )
+        if living is None:
+            return False
         self.device.sleep(1.3)
+        overlay_img = self.nav.capture()
+        overlay_boxes = self.vision.ocr.scan(overlay_img)
+        if not self.nav.is_living_overlay(overlay_img, overlay_boxes):
+            logger.warning("點擊生活區後未確認開啟生活區選單，中止進入[%s]避免誤點", label)
+            self.nav.save_debug_screenshot("living_overlay_failed", overlay_img)
+            return False
+        # 嚴格限定左側「學院 / 後宅」安全區域，絕不誤點右側 x>=960 的「養成計劃 / 宿舍計劃」
+        safe_fallback = fallback_pos
+        if safe_fallback is not None and safe_fallback[0] >= 620:
+            safe_fallback = None
         hit = self.nav.find_and_tap(
             keywords=keywords,
-            fallback_pos=fallback_pos,
+            roi=ROI_REGIONS["living_safe_cards"],
+            fallback_pos=safe_fallback,
             timeout=4.5,
             label=f"進入{label}",
         )

@@ -84,8 +84,15 @@ class DailyRaidsTask(BaseTask):
             timeout=6.0,
             label="每日挑戰入口",
         )
+        if hit is None:
+            return False
         self.device.sleep(2.0)
-        return hit is not None
+        chk_img = self.nav.capture()
+        chk_boxes = self.vision.ocr.scan(chk_img)
+        if self.nav.is_battle_menu(chk_img, chk_boxes) or self.nav.is_main_page(chk_img, chk_boxes):
+            logger.warning("點擊每日挑戰入口後仍停留在出擊頁/母港，中止每日挑戰")
+            return False
+        return True
 
     def _locate_and_open_raid(self, title: str, keywords: tuple[str, ...]) -> bool:
         """在每日挑戰橫向卡片清單中尋找指定副本，必要時左右滑動搜尋."""

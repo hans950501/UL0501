@@ -146,7 +146,8 @@ class ResearchTask(BaseTask):
         )
 
     def _enter_research_lab(self) -> bool:
-        self.nav.return_to_main()
+        if not self.nav.return_to_main():
+            return False
         hit = self.nav.find_and_tap(
             template_name="btn_main_lab",
             keywords=KW["research_entry"],
@@ -165,8 +166,20 @@ class ResearchTask(BaseTask):
             timeout=4.5,
             label="進入軍部科研室",
         )
+        if lab is None:
+            return False
         self.device.sleep(1.8)
-        return lab is not None
+        chk_img = self.nav.capture()
+        chk_boxes = self.vision.ocr.scan(chk_img)
+        if self.vision.ocr.find_first(chk_img, ("TASKLIST",), boxes=chk_boxes) is not None:
+            logger.warning("目前停留在任務列表(TASKLIST)而非軍部科研室，已中止避免誤點")
+            self.nav.save_debug_screenshot("research_wrong_page_tasklist", chk_img)
+            return False
+        if self.vision.ocr.find_first(chk_img, KW["research_room_markers"], boxes=chk_boxes) is None:
+            logger.warning("未確認進入軍部科研室畫面，已中止避免在錯誤頁面盲點")
+            self.nav.save_debug_screenshot("research_enter_failed", chk_img)
+            return False
+        return True
 
     def _claim_completed_research(self) -> int:
         claimed = 0

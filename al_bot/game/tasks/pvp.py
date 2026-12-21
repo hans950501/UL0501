@@ -156,8 +156,15 @@ class DailyPvpTask(BaseTask):
             timeout=5.0,
             label="進入演習",
         )
+        if hit is None:
+            return False
         self.device.sleep(2.0)
-        return hit is not None
+        chk_img = self.nav.capture()
+        chk_boxes = self.vision.ocr.scan(chk_img)
+        if self.nav.is_battle_menu(chk_img, chk_boxes) or self.nav.is_main_page(chk_img, chk_boxes):
+            logger.warning("點擊演習後仍停留在出擊頁/母港，中止演習")
+            return False
+        return True
 
     def _scan_opponents(self, img, boxes) -> list[PvpOpponent]:
         """從 4 張演習對手卡片解析各對手的先鋒+主力總戰力與積分."""
