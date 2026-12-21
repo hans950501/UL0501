@@ -866,6 +866,17 @@ class TestCoreModules(unittest.TestCase):
         self.assertTrue(nav.handle_common_popups(canvas, boxes=buy_coin_boxes))
         self.assertEqual([(x, y) for x, y, _ in dev.taps], [(930, 176)])
 
+        # 實測回歸：就算對話文字含『否』且落在舊版 dialog_buttons (y=422)，也絕不可誤當取消鈕點擊內文！
+        dev_low = _FakeDevice()
+        nav_low = GameNavigator(dev_low, vis, save_error_screenshots=False)  # type: ignore[arg-type]
+        low_text_boxes = [
+            OCRBox("是否花費 100 鑽石購買 3000 物資", "是否花费100钻石购买3000物资", 0.96, 456, 408, 824, 437),
+            OCRBox("商店", "商店", 0.99, 420, 495, 560, 545),
+            OCRBox("確定", "确定", 0.99, 680, 495, 840, 545),
+        ]
+        self.assertTrue(nav_low.handle_common_popups(canvas, boxes=low_text_boxes))
+        self.assertEqual([(x, y) for x, y, _ in dev_low.taps], [(930, 176)])
+
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")
         dev = ADBDevice(ld, instance_index=0)
