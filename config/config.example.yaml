@@ -74,6 +74,7 @@ daily_hard:
 
 daily_routine:
   enabled: true
+  academy_collect: true
   commission: true
   commission_rules:
     always_pick_keywords:

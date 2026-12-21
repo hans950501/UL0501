@@ -1108,6 +1108,48 @@ class TestCoreModules(unittest.TestCase):
             self.assertEqual(slot_tasks[:3], ["event_shop", "pvp", "daily_routine"])
             self.assertEqual(sort_tasks_by_order(["opsi", "research"], ["research", "opsi"]), ["research", "opsi"])
 
+    def test_academy_collect_via_shortcut_drawer(self) -> None:
+        """透過母港左側快捷抽屜自動領取海軍食堂 / 合作社 / 大講堂."""
+        from al_bot.game.tasks.daily_routine import DailyRoutineTask
+
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        drawer_boxes = [
+            OCRBox("海軍食堂", "海军食堂", 0.99, 100, 185, 172, 217),
+            OCRBox("合作社", "合作社", 0.99, 285, 185, 353, 215),
+            OCRBox("大講堂", "大讲堂", 0.99, 455, 185, 521, 217),
+        ]
+
+        class _OCR:
+            def scan(self, image, roi=None):
+                return drawer_boxes
+
+            def find_first(self, image, keywords, roi=None, boxes=None):
+                kws = (keywords,) if isinstance(keywords, str) else tuple(keywords)
+                for b in (drawer_boxes if boxes is None else boxes):
+                    if roi is not None and not (roi[0] <= b.cx <= roi[2] and roi[1] <= b.cy <= roi[3]):
+                        continue
+                    if text_matches(b.text, kws):
+                        return b
+                return None
+
+        class _Dev(_FakeDevice):
+            def screenshot(self):
+                return blank
+
+        dev = _Dev()
+        vis = ScreenVision()
+        vis.ocr = _OCR()  # type: ignore[assignment]
+        nav = GameNavigator(dev, vis, save_error_screenshots=False)  # type: ignore[arg-type]
+        nav.return_to_main = lambda max_steps=12: True  # type: ignore[method-assign]
+        res = DailyRoutineTask(nav, {"daily_routine": {"academy_collect": True}})._run_academy_collect()
+        self.assertEqual(res, "海軍食堂、合作社、大講堂")
+        labels = [lbl for _, _, lbl in dev.taps]
+        self.assertIn("展開左側快捷抽屜", labels)
+        self.assertIn("領取海軍食堂", labels)
+        self.assertIn("領取合作社", labels)
+        self.assertIn("領取大講堂", labels)
+        self.assertIn("關閉快捷抽屜", labels)
+
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")
         dev = ADBDevice(ld, instance_index=0)

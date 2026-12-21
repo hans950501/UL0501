@@ -200,6 +200,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "daily_routine": {
         "enabled": True,
+        "academy_collect": True,  # 母港快捷抽屜自動領取：海軍食堂（石油）/ 合作社（物資）/ 大講堂（經驗書）
         "commission": True,
         "commission_rules": {
             "always_pick_keywords": ["高階科研", "高階", "魔方", "鑽石"],
