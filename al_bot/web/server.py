@@ -11,10 +11,12 @@ from urllib.parse import parse_qs, urlparse
 
 from al_bot.config import (
     ConfigManager,
+    DEFAULT_TASK_ORDER,
     GUILD_LOGISTICS_ITEMS,
     OPSI_SHOP_ITEMS,
     OPSI_SHOP_RECOMMENDED_ENABLED,
     RESEARCH_TYPES,
+    TASK_ORDER_ITEMS,
 )
 from al_bot.engine.runner import BotRunner
 from al_bot.engine.scheduler import DailyScheduler
@@ -90,6 +92,8 @@ def _make_handler(ctx: _AppContext):
                                 "guild_items": GUILD_LOGISTICS_ITEMS,
                                 "opsi_shop_items": OPSI_SHOP_ITEMS,
                                 "opsi_shop_recommended": OPSI_SHOP_RECOMMENDED_ENABLED,
+                                "task_order_items": TASK_ORDER_ITEMS,
+                                "default_task_order": DEFAULT_TASK_ORDER,
                             },
                         }
                     )

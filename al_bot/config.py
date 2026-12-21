@@ -79,6 +79,21 @@ OPSI_SHOP_RECOMMENDED_ENABLED: list[str] = [
 
 DEFAULT_OPSI_SHOP_ORDER: list[str] = [item["id"] for item in OPSI_SHOP_ITEMS]
 
+# 任務完成順序（預設以具時效性／冷卻計時的任務優先，玩家可於 Web UI 自由拖曳調整）
+TASK_ORDER_ITEMS: list[dict[str, str]] = [
+    {"id": "daily_routine", "label": "每日例行收菜", "desc": "委託 / 戰術學院 / 後宅 / 大艦隊 / 任務 / 郵件"},
+    {"id": "research", "label": "軍部科研室", "desc": "領取完成項目並啟動新研發"},
+    {"id": "event_shop", "label": "普通補給商店（軍火）", "desc": "刷新物資與外觀裝備箱"},
+    {"id": "opsi_shop", "label": "大世界四港掃貨", "desc": "藍港補給商店裝備研發素材"},
+    {"id": "daily_raids", "label": "每日挑戰副本", "desc": "快速挑戰一鍵掃蕩"},
+    {"id": "daily_hard", "label": "每日困難關卡", "desc": "主線困難連續作戰"},
+    {"id": "pvp", "label": "每日演習", "desc": "依戰力挑選對手"},
+    {"id": "meta_assist", "label": "世界頻道 META", "desc": "餘燼信標支援"},
+    {"id": "opsi", "label": "大型作戰（大世界）", "desc": "長時段自律清圖與海域掃蕩"},
+]
+
+DEFAULT_TASK_ORDER: list[str] = [item["id"] for item in TASK_ORDER_ITEMS]
+
 # 大艦隊後勤細分提交項目清單（所有部件依部位與 T3/T2/T1 拆開，食物統一為一項）
 GUILD_LOGISTICS_ITEMS: list[str] = [
     "物資",
@@ -163,6 +178,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "run_opsi_shop": True,  # 大世界四港自動掃貨（裝備強化/研發素材）
         "run_opsi": True,
         "opsi_times": ["00:20", "20:00"],
+        "task_order": copy.deepcopy(DEFAULT_TASK_ORDER),
     },
     "daily_raids": {
         "enabled": True,

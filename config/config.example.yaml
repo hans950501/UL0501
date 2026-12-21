@@ -44,6 +44,16 @@ schedule:
   opsi_times:
     - '00:20'
     - '20:00'
+  task_order:
+    - daily_routine
+    - research
+    - event_shop
+    - opsi_shop
+    - daily_raids
+    - daily_hard
+    - pvp
+    - meta_assist
+    - opsi
 
 daily_raids:
   enabled: true
