@@ -21,6 +21,24 @@ def parse_stage_code(stage: str) -> tuple[int, str]:
     return chap, f"{chap}-{m.group(2)}"
 
 
+def is_hard_mode_screen(boxes, *, frame_size: tuple[int, int] = (1280, 720)) -> bool:
+    """
+    判斷主線章節頁目前是否已處於『困難模式』：
+    左下角出現 [0-3]/3 剩餘次數，或切換鈕顯示『普通 / NORMAL MODE』（點了才會切回普通）。
+    """
+    w, h = frame_size
+    max_x = int(w * 0.24)
+    min_y = int(h * 0.76)
+    for b in boxes:
+        if b.cx > max_x or b.cy < min_y:
+            continue
+        if re.search(r"[0-3]\s*/\s*3", b.text):
+            return True
+        if "普通" in b.text or "NORMAL" in b.text.upper():
+            return True
+    return False
+
+
 def detect_campaign_chapter(boxes) -> int | None:
     """從主線關卡畫面的 OCR 文字框辨識目前章節數（例如 11-4、第11章、CH.11）."""
     for b in boxes:
@@ -174,14 +192,9 @@ class DailyHardTask(BaseTask):
             self.nav.save_debug_screenshot("daily_hard_enter_main_failed", chk_img)
             return False
 
-        # 確保切換至「困難」模式（左下常見有「困難」按鈕可切換）
-        hard_btn = self.vision.ocr.find_first(chk_img, KW["hard_mode_toggle"], roi=(0, 520, 320, 720))
-        if hard_btn is not None:
-            self.device.tap(hard_btn.cx, hard_btn.cy, label="切換困難模式")
-            self.device.sleep(1.5)
-
-        # 調整章節至 target_chapter（左右箭頭）；不可在 cur_chap is None 時盲目回傳 True
+        # 1. 先調整章節至 target_chapter（例如從第 14 章先切回第 11 章，避免未開放困難的章節點不了困難！）
         unknown_retries = 0
+        reached_chapter = False
         for _ in range(15):
             img = self.nav.capture()
             boxes = self.vision.ocr.scan(img)
@@ -189,19 +202,54 @@ class DailyHardTask(BaseTask):
             if cur_chap is None:
                 unknown_retries += 1
                 if unknown_retries >= 3:
-                    logger.warning("無法從主線困難畫面辨識目前章節數，已中止避免誤點")
+                    logger.warning("無法從主線畫面辨識目前章節數，已中止避免誤點")
                     self.nav.save_debug_screenshot("daily_hard_chapter_unknown", img)
                     return False
                 self.device.sleep(1.0)
                 continue
             unknown_retries = 0
             if cur_chap == target_chapter:
-                return True
+                reached_chapter = True
+                break
             if cur_chap < target_chapter:
-                self.device.tap(1235, 360, label="下一章")
+                next_btn = self.vision.ocr.find_first(img, ("下一章", "一章"), roi=(1080, 260, 1280, 520), boxes=boxes)
+                if next_btn is not None:
+                    self.device.tap(next_btn.cx, next_btn.cy, label="下一章(OCR)")
+                else:
+                    self.device.tap(*POS["campaign_next_chap"], label="下一章")
             else:
-                self.device.tap(45, 360, label="上一章")
+                prev_btn = self.vision.ocr.find_first(img, ("上一章",), roi=(0, 260, 200, 520), boxes=boxes)
+                if prev_btn is not None:
+                    self.device.tap(prev_btn.cx, prev_btn.cy, label="上一章(OCR)")
+                else:
+                    self.device.tap(*POS["campaign_prev_chap"], label="上一章")
             self.device.sleep(1.1)
 
-        self.nav.save_debug_screenshot("daily_hard_chapter_timeout")
-        return False
+        if not reached_chapter:
+            self.nav.save_debug_screenshot("daily_hard_chapter_timeout")
+            return False
+
+        # 2. 到達目標章節後，再切換至「困難」模式（若左下角已有 [0-3]/3 或顯示『普通/NORMAL MODE』，代表已在困難模式，絕不再點！）
+        chk_img = self.nav.capture()
+        chk_boxes = self.vision.ocr.scan(chk_img)
+        frame_h, frame_w = chk_img.shape[:2]
+        if is_hard_mode_screen(chk_boxes, frame_size=(frame_w, frame_h)):
+            logger.info("第 %d 章目前已在困難模式（偵測到剩餘次數/普通切換鈕），不重複切換", target_chapter)
+            return True
+
+        hard_btn = self.vision.ocr.find_first(chk_img, KW["hard_mode_toggle"], roi=(0, 560, 280, 720), boxes=chk_boxes)
+        if hard_btn is not None:
+            self.device.tap(hard_btn.cx, hard_btn.cy, label="切換困難模式")
+        else:
+            logger.info("未讀到『困難』字樣但已確認位於第 %d 章，點擊左下切換困難模式", target_chapter)
+            self.device.tap(*POS["campaign_mode_toggle"], label="切換困難模式(座標)")
+        self.device.sleep(1.5)
+
+        verify_img = self.nav.capture()
+        verify_boxes = self.vision.ocr.scan(verify_img)
+        vh, vw = verify_img.shape[:2]
+        if not is_hard_mode_screen(verify_boxes, frame_size=(vw, vh)):
+            logger.warning("點擊切換後仍未確認進入第 %d 章困難模式，中止避免誤刷普通關卡", target_chapter)
+            self.nav.save_debug_screenshot("daily_hard_mode_switch_failed", verify_img)
+            return False
+        return True

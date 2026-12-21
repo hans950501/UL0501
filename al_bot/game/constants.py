@@ -63,8 +63,11 @@ POS = {
     "guild_logistics_tab": (50, 464),# 大艦隊左側「後勤」
     "guild_operation_tab": (51, 654),# 大艦隊左側「作戰」
 
-    # 每日挑戰內頁
+    # 每日挑戰內頁 & 主線章節地圖頁（實測 1280x720）
     "daily_quick_battle": (1060, 610),
+    "campaign_prev_chap": (59, 390),   # 主線左上/左箭頭「上一章」
+    "campaign_next_chap": (1237, 390), # 主線右箭頭「下一章」
+    "campaign_mode_toggle": (115, 665),# 主線左下「困難/普通」模式切換鈕
 
     # 後宅常用點位
     "dorm_feed_btn": (255, 655),    # 後宅左下角「食量」按鈕（實測 20261221_002748 截圖）
