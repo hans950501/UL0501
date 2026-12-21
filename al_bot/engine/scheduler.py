@@ -60,22 +60,23 @@ class DailyScheduler:
     def compute_tasks_for_slot(self, hhmm: str) -> list[str]:
         cfg = self.cfg_mgr.data.get("schedule", {})
         tasks: list[str] = []
-        if cfg.get("run_daily_raids", True):
-            tasks.append("daily_raids")
-        if cfg.get("run_daily_hard", True):
-            tasks.append("daily_hard")
+        # 優先完成具時效性的任務（委託/戰術學院/後宅 -> 科研 -> 商店），再執行副本/演習/大世界
         if cfg.get("run_daily_routine", True):
             tasks.append("daily_routine")
         if cfg.get("run_research", True):
             tasks.append("research")
-        if cfg.get("run_pvp", True):
-            tasks.append("pvp")
-        if cfg.get("run_meta_assist", True):
-            tasks.append("meta_assist")
         if cfg.get("run_event_shop", False):
             tasks.append("event_shop")
         if cfg.get("run_opsi_shop", True):
             tasks.append("opsi_shop")
+        if cfg.get("run_daily_raids", True):
+            tasks.append("daily_raids")
+        if cfg.get("run_daily_hard", True):
+            tasks.append("daily_hard")
+        if cfg.get("run_pvp", True):
+            tasks.append("pvp")
+        if cfg.get("run_meta_assist", True):
+            tasks.append("meta_assist")
         if cfg.get("run_opsi", True):
             opsi_times = [t.strip() for t in (cfg.get("opsi_times") or []) if str(t).strip()]
             if not opsi_times or hhmm in opsi_times:

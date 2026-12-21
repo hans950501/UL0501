@@ -168,22 +168,23 @@ class BotRunner:
 
     def _normalize_task_names(self, task_names: list[str] | None) -> list[str]:
         if not task_names or "all" in task_names:
+            # 優先執行具時效性／計時冷卻的項目（委託/戰術學院/後宅 -> 科研 -> 商店），再打戰鬥類日常
             return [
-                "daily_raids",
-                "daily_hard",
                 "daily_routine",
                 "research",
-                "pvp",
-                "meta_assist",
                 "event_shop",
                 "opsi_shop",
+                "daily_raids",
+                "daily_hard",
+                "pvp",
+                "meta_assist",
                 "opsi",
             ]
         expanded: list[str] = []
         for name in task_names:
             if name == "daily":
                 expanded.extend(
-                    ["daily_raids", "daily_hard", "daily_routine", "research", "pvp", "event_shop"]
+                    ["daily_routine", "research", "event_shop", "daily_raids", "daily_hard", "pvp"]
                 )
             elif name in TASK_REGISTRY:
                 expanded.append(name)

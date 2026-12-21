@@ -228,8 +228,10 @@ class GameNavigator:
         return self.vision.ocr.find_first(image, KW["dorm_markers"], boxes=scanned) is not None
 
     def is_living_overlay(self, image: np.ndarray, boxes: list[OCRBox] | None = None) -> bool:
-        """判斷目前是否開啟母港『生活區』彈窗（右側有『養成計劃 / 宿舍計劃』，嚴禁誤點）."""
+        """判斷目前是否開啟母港『生活區』彈窗（右側有『養成計劃 / 宿舍計劃 / 島嶼計劃』，排除學院地圖）."""
         scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
+        if self.vision.ocr.find_first(image, KW["academy_page_markers"], boxes=scanned) is not None:
+            return False
         return self.vision.ocr.find_first(image, KW["living_overlay_markers"], boxes=scanned) is not None
 
     def is_interactive_room(self, image: np.ndarray, boxes: list[OCRBox] | None = None) -> bool:
