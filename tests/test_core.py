@@ -1065,6 +1065,32 @@ class TestCoreModules(unittest.TestCase):
             should_abort_retire_confirm_dialog("特裝型布里MKIII", {"keep_bulin_ur": True, "keep_bulin_sr": False})
         )
 
+    def test_academy_page_is_not_living_overlay_and_time_sensitive_order(self) -> None:
+        """回歸測試：學院地圖含『指揮喵』建築，絕不可誤判為生活區彈窗；且時效性任務排在最前面."""
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        vis = ScreenVision()
+        dev = _FakeDevice()
+        nav = GameNavigator(dev, vis, save_error_screenshots=False)  # type: ignore[arg-type]
+        academy_boxes = [
+            OCRBox("學院", "学院", 0.99, 120, 35, 195, 70),
+            OCRBox("ACADEMY", "academy", 0.99, 200, 45, 290, 68),
+            OCRBox("指揮喵", "指挥喵", 0.99, 110, 270, 215, 310),
+            OCRBox("戰術學院", "战术学院", 0.99, 700, 155, 840, 195),
+            OCRBox("補給商店", "补给商店", 0.99, 980, 180, 1130, 220),
+        ]
+        self.assertFalse(nav.is_living_overlay(blank, boxes=academy_boxes))
+
+        # 排程順序：時效性（daily_routine -> research -> event_shop -> opsi_shop）必須早於 daily_raids / opsi
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = ConfigManager(Path(tmp) / "config.yaml")
+            mgr.update({"schedule": {"run_event_shop": True, "opsi_times": ["20:00"]}})
+            runner = BotRunner(mgr)
+            sched = DailyScheduler(mgr, runner)
+            order = sched.compute_tasks_for_slot("20:00")
+            self.assertEqual(order[:4], ["daily_routine", "research", "event_shop", "opsi_shop"])
+            self.assertLess(order.index("opsi_shop"), order.index("daily_raids"))
+            self.assertLess(order.index("daily_raids"), order.index("opsi"))
+
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")
         dev = ADBDevice(ld, instance_index=0)

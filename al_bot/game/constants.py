@@ -49,7 +49,7 @@ POS = {
     # 生活區 & 學院實測座標
     "living_academy": (230, 470),   # 生活區 -> 學院
     "living_dorm": (435, 470),      # 生活區 -> 後宅
-    "academy_tactical": (784, 150), # 學院 -> 戰術學院
+    "academy_tactical": (760, 175), # 學院 -> 戰術學院（實測 20261221_1839 截圖）
 
     # 科研 & 軍部科研室實測座標
     "lab_research_room": (394, 462),# 科研 -> 軍部科研室
@@ -183,7 +183,9 @@ KW = {
     "commission_oil": ("石油", "燃料", "OIL"),
 
     "living_area": ("生活區",),
-    "living_overlay_markers": ("養成計劃", "宿舍計劃", "指揮喵", "島嶼計劃"),
+    # 注意：不可放「指揮喵」— 學院地圖左側建築也叫「指揮喵」，會誤判為生活區彈窗而卡死！
+    "living_overlay_markers": ("養成計劃", "宿舍計劃", "島嶼計劃"),
+    "academy_page_markers": ("ACADEMY", "戰術學院", "大講堂", "海軍食堂", "合作社", "收藏室", "遊戲屋"),
     "interactive_room_markers": ("隱藏",),
     "living_academy": ("學院", "ACADEMY"),
     "tactical_class": ("戰術學院", "技能書"),
