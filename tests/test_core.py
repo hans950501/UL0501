@@ -15,7 +15,7 @@ import numpy as np
 from al_bot.config import ConfigManager
 from al_bot.device.adb import ADBDevice
 from al_bot.device.ldplayer import LDPlayerController
-from al_bot.engine.runner import BotRunner
+from al_bot.engine.runner import BotRunner, sort_tasks_by_order
 from al_bot.engine.scheduler import DailyScheduler
 from al_bot.game.navigator import (
     DockFullError,
@@ -1090,6 +1090,23 @@ class TestCoreModules(unittest.TestCase):
             self.assertEqual(order[:4], ["daily_routine", "research", "event_shop", "opsi_shop"])
             self.assertLess(order.index("opsi_shop"), order.index("daily_raids"))
             self.assertLess(order.index("daily_raids"), order.index("opsi"))
+
+    def test_custom_task_order_persists_and_appends_missing(self) -> None:
+        """使用者自訂任務執行順序須生效，且舊設定缺少的新任務會補在後方不遺漏."""
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = ConfigManager(Path(tmp) / "config.yaml")
+            custom = ["event_shop", "pvp", "daily_routine"]
+            mgr.update({"schedule": {"task_order": custom, "run_event_shop": True, "opsi_times": ["20:00"]}})
+            runner = BotRunner(mgr)
+            resolved = runner._normalize_task_names(["all"])
+            self.assertEqual(resolved[:3], ["event_shop", "pvp", "daily_routine"])
+            self.assertIn("research", resolved)
+            self.assertIn("opsi", resolved)
+
+            sched = DailyScheduler(mgr, runner)
+            slot_tasks = sched.compute_tasks_for_slot("20:00")
+            self.assertEqual(slot_tasks[:3], ["event_shop", "pvp", "daily_routine"])
+            self.assertEqual(sort_tasks_by_order(["opsi", "research"], ["research", "opsi"]), ["research", "opsi"])
 
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")

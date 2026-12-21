@@ -7,7 +7,7 @@ import threading
 from typing import Any
 
 from al_bot.config import ConfigManager
-from al_bot.engine.runner import BotRunner
+from al_bot.engine.runner import BotRunner, sort_tasks_by_order
 from al_bot.logger import get_logger
 
 logger = get_logger("scheduler")
@@ -81,7 +81,7 @@ class DailyScheduler:
             opsi_times = [t.strip() for t in (cfg.get("opsi_times") or []) if str(t).strip()]
             if not opsi_times or hhmm in opsi_times:
                 tasks.append("opsi")
-        return tasks
+        return sort_tasks_by_order(tasks, cfg.get("task_order"))
 
     @staticmethod
     def _parse_times(raw_times: list[str]) -> list[tuple[int, int]]:

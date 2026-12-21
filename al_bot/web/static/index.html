@@ -411,6 +411,13 @@
         <div class="form-row"><label>包含：演習 / 世界頻道 META</label><span><input type="checkbox" id="cfg_sched_pvp"> / <input type="checkbox" id="cfg_sched_meta"></span></div>
         <div class="form-row"><label>包含：普通補給商店 / 大世界裝備掃貨</label><span><input type="checkbox" id="cfg_sched_event_shop"> / <input type="checkbox" id="cfg_sched_opsi_shop"></span></div>
         <div class="form-row"><label>包含：大型作戰（大世界清圖）</label><input type="checkbox" id="cfg_sched_opsi"></div>
+        <div style="margin-top:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <span style="font-size:13px;color:var(--muted);">⇅ 任務完成順序（拖曳或按 ▲/▼ 調整，由上往下依序執行）</span>
+            <button type="button" class="secondary" style="padding:4px 10px;font-size:12px;" onclick="resetTaskOrderDefault()">恢復時效性預設</button>
+          </div>
+          <div id="taskOrderSortable" class="sortable-list"></div>
+        </div>
       </div>
 
       <div class="card">
@@ -713,6 +720,10 @@ let opsiShopRecommended = [];// [id, ...]
 let opsiShopOrder = [];      // [id, ...]
 let opsiShopEnabled = new Set();
 
+let taskOrderMeta = [];      // [{id, label, desc}]
+let defaultTaskOrder = [];   // [id, ...]
+let taskOrderList = [];      // [id, ...]
+
 function toast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
@@ -760,6 +771,33 @@ function bindDragEvents(container, itemsArray, onChange) {
       onChange();
     });
   });
+}
+
+function renderTaskOrderSortable() {
+  const box = document.getElementById('taskOrderSortable');
+  if (!box) return;
+  const metaMap = Object.fromEntries(taskOrderMeta.map(x => [x.id, x]));
+  box.innerHTML = taskOrderList.map((id, idx) => {
+    const info = metaMap[id] || { label: id, desc: '' };
+    return `
+      <div class="sortable-item" draggable="true" data-id="${id}">
+        <div class="sortable-left">
+          <span class="drag-handle" title="拖曳調整執行順序">☰</span>
+          <span class="order-badge">${idx + 1}</span>
+          <span>${info.label} <span style="font-size:11.5px;color:var(--muted);">${info.desc}</span></span>
+        </div>
+        <div class="move-btns">
+          <button type="button" class="move-btn" onclick="moveItem(taskOrderList, ${idx}, -1, renderTaskOrderSortable)">▲</button>
+          <button type="button" class="move-btn" onclick="moveItem(taskOrderList, ${idx}, 1, renderTaskOrderSortable)">▼</button>
+        </div>
+      </div>`;
+  }).join('');
+  bindDragEvents(box, taskOrderList, renderTaskOrderSortable);
+}
+function resetTaskOrderDefault() {
+  taskOrderList = [...defaultTaskOrder];
+  renderTaskOrderSortable();
+  toast('已恢復時效性優先順序（記得點擊儲存設定）');
 }
 
 function renderResearchSortable() {
@@ -1017,6 +1055,8 @@ async function loadConfig() {
   guildAllItems = meta.guild_items || [];
   opsiShopMeta = meta.opsi_shop_items || [];
   opsiShopRecommended = meta.opsi_shop_recommended || [];
+  taskOrderMeta = meta.task_order_items || [];
+  defaultTaskOrder = meta.default_task_order || taskOrderMeta.map(x => x.id);
 
   // Emulator & Runtime
   document.getElementById('cfg_ldplayer_dir').value = c.emulator.ldplayer_dir || '';
@@ -1041,6 +1081,10 @@ async function loadConfig() {
   document.getElementById('cfg_sched_event_shop').checked = !!c.schedule.run_event_shop;
   document.getElementById('cfg_sched_opsi_shop').checked = c.schedule.run_opsi_shop !== false;
   document.getElementById('cfg_sched_opsi').checked = !!c.schedule.run_opsi;
+  const knownTasks = taskOrderMeta.map(x => x.id);
+  taskOrderList = (c.schedule.task_order || []).filter(id => knownTasks.includes(id));
+  knownTasks.forEach(id => { if (!taskOrderList.includes(id)) taskOrderList.push(id); });
+  renderTaskOrderSortable();
 
   // Daily Raids
   document.getElementById('cfg_raids_enabled').checked = !!c.daily_raids.enabled;
@@ -1193,6 +1237,7 @@ async function saveConfig() {
       run_event_shop: document.getElementById('cfg_sched_event_shop').checked,
       run_opsi_shop: document.getElementById('cfg_sched_opsi_shop').checked,
       run_opsi: document.getElementById('cfg_sched_opsi').checked,
+      task_order: [...taskOrderList],
     },
     daily_raids: {
       enabled: document.getElementById('cfg_raids_enabled').checked,

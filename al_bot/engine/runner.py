@@ -10,7 +10,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from al_bot.config import ConfigManager
+from al_bot.config import ConfigManager, DEFAULT_TASK_ORDER
 from al_bot.device.adb import ADBDevice
 from al_bot.device.ldplayer import LDPlayerController
 from al_bot.game.navigator import DockFullError, GameNavigator
@@ -45,6 +45,19 @@ TASK_REGISTRY: dict[str, type[BaseTask]] = {
     "opsi_shop": OpsiShopTask,
     "opsi": OperationSirenTask,
 }
+
+
+def sort_tasks_by_order(tasks: list[str], custom_order: list[str] | None) -> list[str]:
+    """依使用者自訂的任務順序排序（未列出的新任務會依預設順序補在後方，不遺漏）."""
+    order_list: list[str] = []
+    for t in (custom_order or []):
+        if t in TASK_REGISTRY and t not in order_list:
+            order_list.append(t)
+    for t in DEFAULT_TASK_ORDER:
+        if t not in order_list:
+            order_list.append(t)
+    rank = {t: i for i, t in enumerate(order_list)}
+    return sorted(tasks, key=lambda t: rank.get(t, len(order_list)))
 
 
 class BotRunner:
@@ -167,25 +180,22 @@ class BotRunner:
         return True
 
     def _normalize_task_names(self, task_names: list[str] | None) -> list[str]:
+        custom_order = self.cfg_mgr.data.get("schedule", {}).get("task_order")
         if not task_names or "all" in task_names:
-            # 優先執行具時效性／計時冷卻的項目（委託/戰術學院/後宅 -> 科研 -> 商店），再打戰鬥類日常
-            return [
-                "daily_routine",
-                "research",
-                "event_shop",
-                "opsi_shop",
-                "daily_raids",
-                "daily_hard",
-                "pvp",
-                "meta_assist",
-                "opsi",
-            ]
+            # 優先依玩家自訂順序執行（預設：時效性任務 -> 戰鬥類日常）
+            return sort_tasks_by_order(list(DEFAULT_TASK_ORDER), custom_order)
         expanded: list[str] = []
         for name in task_names:
             if name == "daily":
-                expanded.extend(
-                    ["daily_routine", "research", "event_shop", "daily_raids", "daily_hard", "pvp"]
-                )
+                daily_defaults = [
+                    "daily_routine",
+                    "research",
+                    "event_shop",
+                    "daily_raids",
+                    "daily_hard",
+                    "pvp",
+                ]
+                expanded.extend(sort_tasks_by_order(daily_defaults, custom_order))
             elif name in TASK_REGISTRY:
                 expanded.append(name)
         # 去重保持順序
