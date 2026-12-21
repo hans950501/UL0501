@@ -78,9 +78,12 @@ POS = {
     "dorm_collect_2": (640, 310),
     "dorm_collect_3": (900, 290),
 
-    # META 常用點位
-    "meta_assist_tab": (210, 120),
-    "meta_refresh_btn": (1120, 635),
+    # META 常用點位（實測 1280x720）
+    "main_chat_bar": (1050, 622),   # 母港右下世界頻道跑馬燈（開啟聊天抽屜）
+    "chat_beacon_tab": (1084, 72),  # 聊天抽屜頂部「信標」分頁
+    "meta_assist_tab": (281, 55),   # 信標列表頂部「世界」分頁
+    "meta_start_challenge": (1104, 659), # 信標列表右下「開始挑戰」
+    "meta_refresh_btn": (615, 55),  # 信標列表頂部刷新圓箭頭
 
     # 大型作戰（大世界）實測座標
     "opsi_ap_bar": (928, 36),       # 頂部行動力條（MAX:200 下方）
@@ -224,10 +227,10 @@ KW = {
     "pvp_start": ("開始演習", "出擊", "挑戰"),
 
     # 世界頻道 / META 支援
-    "meta_entry": ("餘燼信標", "信標", "META"),
-    "meta_assist_list": ("信標列表", "支援", "協助", "世界"),
+    "meta_entry": ("信標·META", "餘燼信標", "信標", "META"),
+    "meta_assist_list": ("信標列表", "BEACON LIST", "世界", "支援"),
     "meta_refresh": ("刷新", "更新"),
-    "meta_fight": ("支援作戰", "出擊", "挑戰", "開始作戰"),
+    "meta_fight": ("開始挑戰", "支援作戰", "BATTLE START", "出擊", "挑戰"),
 
     # 普通補給商店（軍火）
     "shop_entry": ("商店", "補給", "補給商店"),
