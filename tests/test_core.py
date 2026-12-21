@@ -250,8 +250,11 @@ class TestCoreModules(unittest.TestCase):
         assert pick_low is not None
         self.assertEqual(pick_low.slot, 1)
 
-        # META 支援：遇 Lv.15 秒選；初期只有 Lv.1/3/5 不設下限，直接選當下最高 Lv.5！
+        # META 支援：遇 Lv.15 / TIER.15 秒選；初期只有 Lv.1/3/5 不設下限，直接選當下最高 Lv.5！
         self.assertEqual(parse_meta_level("Lv.15 餘燼"), 15)
+        self.assertEqual(parse_meta_level("[雷根斯堡·META]TIER.15"), 15)
+        self.assertEqual(parse_meta_level("TIER 12"), 12)
+        self.assertEqual(parse_meta_level("強度 8"), 8)
         best15, instant15 = pick_best_meta_candidate(
             [MetaCandidate(5, "Lv.5", 300, 200), MetaCandidate(15, "Lv.15", 300, 300)]
         )
