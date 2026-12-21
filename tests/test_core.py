@@ -686,6 +686,57 @@ class TestCoreModules(unittest.TestCase):
         self.assertEqual(inspect_daily_raid_card(boxes, t_maritime, frame_size=(1024, 536)), "locked")
         self.assertEqual(inspect_daily_raid_card(boxes, t_tactical, frame_size=(1024, 536)), "done")
 
+    def test_ensure_game_ready_returns_from_battle_menu(self) -> None:
+        """回歸測試：啟動時若遊戲停在『出擊』等子頁面，不可盲點 safe_blank 等到 90 秒逾時，必須返回母港."""
+        blank = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        scenes = [
+            # 第 1 幀：出擊頁
+            [
+                OCRBox("MAX: 14400", "max:14400", 0.99, 640, 2, 740, 20),
+                OCRBox("主線", "主线", 0.99, 280, 480, 400, 530),
+                OCRBox("大型作戰", "大型作战", 0.99, 600, 400, 760, 450),
+                OCRBox("每日任務", "每日任务", 0.99, 660, 595, 760, 630),
+                OCRBox("委託任務", "委托任务", 0.99, 820, 595, 930, 630),
+            ],
+            # 第 2 幀：回到母港
+            [
+                OCRBox("商店", "商店", 0.99, 100, 665, 150, 695),
+                OCRBox("船塢", "船坞", 0.99, 255, 665, 310, 695),
+                OCRBox("生活區", "生活区", 0.99, 550, 665, 620, 695),
+                OCRBox("出擊", "出击", 0.99, 1140, 500, 1230, 540),
+            ],
+        ]
+
+        class _SeqOCR:
+            def __init__(self):
+                self.i = 0
+
+            def scan(self, image, roi=None):
+                cur = scenes[min(self.i, len(scenes) - 1)]
+                self.i += 1
+                return list(cur)
+
+            def find_first(self, image, keywords, roi=None, boxes=None):
+                kws = (keywords,) if isinstance(keywords, str) else tuple(keywords)
+                pool = scenes[min(self.i - 1, len(scenes) - 1)] if boxes is None else boxes
+                for b in pool:
+                    if roi is not None and not (roi[0] <= b.cx <= roi[2] and roi[1] <= b.cy <= roi[3]):
+                        continue
+                    if text_matches(b.text, kws):
+                        return b
+                return None
+
+        class _ReadyDevice(_FakeDevice):
+            def screenshot(self):
+                return blank
+
+        dev = _ReadyDevice()
+        vis = ScreenVision()
+        vis.ocr = _SeqOCR()  # type: ignore[assignment]
+        nav = GameNavigator(dev, vis, save_error_screenshots=False)  # type: ignore[arg-type]
+        nav.ensure_game_ready(auto_start=False, timeout_sec=10)
+        self.assertEqual([(x, y) for x, y, _ in dev.taps], [(58, 48)])
+
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")
         dev = ADBDevice(ld, instance_index=0)

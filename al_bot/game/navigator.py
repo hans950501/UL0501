@@ -394,6 +394,15 @@ class GameNavigator:
                 self.device.tap(*POS["room_blank"], label="互動房點空白推進對話")
                 self.device.sleep(1.2)
                 continue
+            # 若啟動時遊戲已停在出擊頁或其他子頁面（大艦隊/科研/商店/每日/主線等），先返回母港
+            top_bar_boxes = [b for b in boxes if b.cy <= 90]
+            if self.is_battle_menu(img, boxes) or self.vision.ocr.find_first(
+                img, ("MAX:", "大艦隊", "TASKLIST", "DAILYRAID", "軍部科研室", "補給商店"), boxes=top_bar_boxes
+            ) is not None:
+                logger.info("偵測到啟動時停留在遊戲子頁面，點擊左上角返回鍵回母港")
+                self.device.tap(*POS["top_back"], label="子頁面返回母港")
+                self.device.sleep(1.5)
+                continue
             # 若仍停留在雷電模擬器桌面，直接點擊「碧藍航線」圖示啟動
             if self.vision.ocr.find_first(img, ("雷電商店", "搜索熱門遊戲", "System Apps"), boxes=boxes) is not None:
                 al_icon = self.vision.ocr.find_first(img, ("碧藍航線",), boxes=boxes)
