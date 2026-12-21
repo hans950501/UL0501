@@ -149,9 +149,18 @@ class GameNavigator:
         return self._count_bottom_bar_hits(image, scanned) == 0
 
     def is_battle_menu(self, image: np.ndarray, boxes: list[OCRBox] | None = None) -> bool:
-        """判斷目前是否位於『出擊』入口頁."""
+        """判斷目前是否位於『出擊』入口頁（排除同樣含底部列的主線章節地圖頁）."""
         scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
         if self.is_main_page(image, scanned):
+            return False
+        # 主線章節地圖頁（含底部『作戰檔案/每日任務/委託任務/演習』）不是出擊入口頁
+        for b in scanned:
+            if b.norm_text in ("上一章", "下一章", "stage"):
+                return False
+            if b.text.startswith("第") and "章" in b.text:
+                return False
+        # 出擊入口頁必須至少看到「主線」或「大型作戰」卡片之一
+        if self.vision.ocr.find_first(image, ("主線", "大型作戰"), boxes=scanned) is None:
             return False
         hits = 0
         for kw in KW["battle_menu_markers"]:

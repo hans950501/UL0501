@@ -18,7 +18,7 @@ from al_bot.device.ldplayer import LDPlayerController
 from al_bot.engine.runner import BotRunner
 from al_bot.engine.scheduler import DailyScheduler
 from al_bot.game.navigator import DockFullError, GameNavigator, detect_dialog_gem_danger
-from al_bot.game.tasks.daily_hard import detect_campaign_chapter, parse_stage_code
+from al_bot.game.tasks.daily_hard import detect_campaign_chapter, is_hard_mode_screen, parse_stage_code
 from al_bot.game.tasks.daily_routine import (
     BookCandidate,
     choose_tactical_book,
@@ -543,9 +543,33 @@ class TestCoreModules(unittest.TestCase):
 
         # 6. 章節辨識 helper（支援 11-4、11—4、第11章、CH.11）
         self.assertEqual(detect_campaign_chapter([OCRBox("11—4", "11—4", 0.95, 600, 300, 680, 340)]), 11)
+        self.assertEqual(detect_campaign_chapter([OCRBox("11–4 撕裂黑夜!", "11–4撕裂黑夜!", 0.93, 960, 460, 1050, 495)]), 11)
         self.assertEqual(detect_campaign_chapter([OCRBox("第 11 章", "第11章", 0.95, 200, 40, 320, 70)]), 11)
         self.assertEqual(detect_campaign_chapter([OCRBox("CH.11", "ch.11", 0.95, 200, 40, 320, 70)]), 11)
         self.assertIsNone(detect_campaign_chapter([OCRBox("TASKLIST", "tasklist", 0.95, 100, 30, 200, 60)]))
+
+        # 7. 主線困難模式地圖頁（底部同樣有作戰檔案/每日任務/委託任務/演習）絕不可被 is_battle_menu 誤判為出擊選單！
+        campaign_hard_boxes = [
+            OCRBox("WEIGH ANCHOR", "weighanchor", 0.97, 170, 25, 290, 52),
+            OCRBox("第11章", "第11章", 0.99, 130, 75, 210, 105),
+            OCRBox("上一章", "上一章", 0.99, 30, 425, 85, 455),
+            OCRBox("下一章", "下一章", 0.99, 1205, 425, 1265, 455),
+            OCRBox("11–4 撕裂黑夜!", "11–4撕裂黑夜!", 0.92, 950, 460, 1060, 495),
+            OCRBox("3/3", "3/3", 0.99, 95, 600, 140, 632),
+            OCRBox("普通", "普通", 0.99, 90, 640, 145, 672),
+            OCRBox("作戰檔案", "作战档案", 0.99, 210, 645, 310, 678),
+            OCRBox("每日任務", "每日任务", 0.99, 825, 645, 925, 678),
+            OCRBox("委託任務", "委托任务", 0.99, 985, 645, 1085, 678),
+            OCRBox("演習", "演习", 0.99, 1170, 645, 1240, 678),
+        ]
+        self.assertFalse(nav.is_battle_menu(blank, boxes=campaign_hard_boxes))
+        self.assertTrue(is_hard_mode_screen(campaign_hard_boxes))
+        campaign_normal_boxes = [
+            OCRBox("第11章", "第11章", 0.99, 130, 75, 210, 105),
+            OCRBox("困難", "困难", 0.99, 90, 640, 145, 672),
+            OCRBox("作戰檔案", "作战档案", 0.99, 210, 645, 310, 678),
+        ]
+        self.assertFalse(is_hard_mode_screen(campaign_normal_boxes))
 
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")
