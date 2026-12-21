@@ -17,7 +17,13 @@ from al_bot.device.adb import ADBDevice
 from al_bot.device.ldplayer import LDPlayerController
 from al_bot.engine.runner import BotRunner
 from al_bot.engine.scheduler import DailyScheduler
-from al_bot.game.navigator import DockFullError, GameNavigator, detect_dialog_gem_danger, is_probability_info_popup
+from al_bot.game.navigator import (
+    DockFullError,
+    GameNavigator,
+    detect_dialog_gem_danger,
+    find_red_dialog_close_x,
+    is_probability_info_popup,
+)
 from al_bot.game.tasks.daily_hard import detect_campaign_chapter, is_hard_mode_screen, parse_stage_code
 from al_bot.game.tasks.daily_raids import inspect_daily_raid_card, is_daily_raid_carousel
 from al_bot.game.tasks.daily_routine import (
@@ -837,6 +843,28 @@ class TestCoreModules(unittest.TestCase):
         task = DailyHardTask(nav, {"daily_hard": {"target_stage": "11-4"}})  # type: ignore[arg-type]
         self.assertTrue(task._confirm_sortie_with_max("11-4"))
         self.assertEqual([lbl for _, _, lbl in nav.device.taps], ["連續作戰MAX", "困難11-4連續出擊"])
+
+    def test_zero_gem_guard_closes_buy_coin_dialog_via_red_x(self) -> None:
+        """回歸測試：無『取消』鈕的『購買物資（鑽石）』視窗必須點擊右上紅 X 關閉，不可點確定或無限卡在 safe_blank."""
+        import cv2
+
+        canvas = np.full((720, 1280, 3), 80, dtype=np.uint8)
+        # 在 (930, 175) 畫出一個 72x49 的鮮紅關閉按鈕並加上白色 X（BGR 橘紅 H≈4）
+        cv2.rectangle(canvas, (894, 151), (966, 200), (60, 70, 220), thickness=-1)
+        cv2.line(canvas, (916, 163), (944, 187), (255, 255, 255), thickness=2)
+        cv2.line(canvas, (944, 163), (916, 187), (255, 255, 255), thickness=2)
+
+        self.assertEqual(find_red_dialog_close_x(canvas), (930, 176))
+        dev = _FakeDevice()
+        vis = ScreenVision()
+        nav = GameNavigator(dev, vis, save_error_screenshots=False)  # type: ignore[arg-type]
+        buy_coin_boxes = [
+            OCRBox("是否花費 100 鑽石購買 3000 物資", "是否花费100钻石购买3000物资", 0.99, 440, 415, 840, 445),
+            OCRBox("商店", "商店", 0.99, 420, 495, 560, 545),
+            OCRBox("確定", "确定", 0.99, 680, 495, 840, 545),
+        ]
+        self.assertTrue(nav.handle_common_popups(canvas, boxes=buy_coin_boxes))
+        self.assertEqual([(x, y) for x, y, _ in dev.taps], [(930, 176)])
 
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")

@@ -40,6 +40,41 @@ GEM_DANGER_KEYWORDS: tuple[str, ...] = (
 )
 
 
+def find_red_dialog_close_x(image: np.ndarray) -> tuple[int, int] | None:
+    """
+    偵測中央『資訊 / 訊息 / 暫停』彈窗右上角的紅色方形 X 關閉鈕（例如購買物資、補給包機率說明等無『取消』按鈕視窗）。
+    嚴格限定上半部標題列區域（y: 8%..48%, x: 55%..88%），絕對不會點到下方『確定 / 購買 / 商店』按鈕。
+    """
+    if image.ndim < 3 or image.shape[0] < 200 or image.shape[1] < 320:
+        return None
+    h, w = image.shape[:2]
+    x1, y1, x2, y2 = int(w * 0.55), int(h * 0.08), int(w * 0.88), int(h * 0.48)
+    crop = image[y1:y2, x1:x2]
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    # 紅 X 按鈕為橘紅/鮮紅矩形（H 0..12 或 170..180，避開洋紅鑽石 H 158..168）
+    m1 = cv2.inRange(hsv, np.array([0, 95, 115]), np.array([12, 255, 255]))
+    m2 = cv2.inRange(hsv, np.array([170, 95, 115]), np.array([180, 255, 255]))
+    mask = cv2.morphologyEx(m1 | m2, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    best_pt: tuple[int, int] | None = None
+    best_area = 0.0
+    for cnt in contours:
+        x, y, cw, ch = cv2.boundingRect(cnt)
+        area = cv2.contourArea(cnt)
+        if not (35 <= cw <= 140 and 25 <= ch <= 90 and area >= 700):
+            continue
+        aspect = cw / max(1, ch)
+        if not (1.0 <= aspect <= 2.4):
+            continue
+        btn_hsv = hsv[y:y + ch, x:x + cw]
+        white = cv2.inRange(btn_hsv, np.array([0, 0, 190]), np.array([180, 60, 255]))
+        wr = cv2.countNonZero(white) / max(1, cw * ch)
+        if 0.02 <= wr <= 0.35 and area > best_area:
+            best_area = area
+            best_pt = (x1 + x + cw // 2, y1 + y + ch // 2)
+    return best_pt
+
+
 def is_probability_info_popup(
     image: np.ndarray,
     boxes: list[OCRBox],
@@ -257,14 +292,18 @@ class GameNavigator:
             if cancel is not None:
                 self.device.tap(cancel.cx, cancel.cy, label="零鑽石防護-取消")
             else:
-                x_btn = next(
-                    (b for b in scanned if b.norm_text in ("x", "×", "✕") and 760 <= b.cx <= 980 and 120 <= b.cy <= 280),
-                    None,
-                )
-                if x_btn is not None:
-                    self.device.tap(x_btn.cx, x_btn.cy, label="零鑽石防護-關閉X")
+                red_x = find_red_dialog_close_x(image)
+                if red_x is not None:
+                    self.device.tap(red_x[0], red_x[1], label="零鑽石防護-關閉紅X")
                 else:
-                    self.device.tap(*POS["safe_blank"], label="零鑽石防護-關閉")
+                    x_btn = next(
+                        (b for b in scanned if b.norm_text in ("x", "×", "✕") and 760 <= b.cx <= 980 and 120 <= b.cy <= 280),
+                        None,
+                    )
+                    if x_btn is not None:
+                        self.device.tap(x_btn.cx, x_btn.cy, label="零鑽石防護-關閉X")
+                    else:
+                        self.device.tap(*POS["safe_blank"], label="零鑽石防護-關閉")
             # 若此鑽石彈窗本身是「船塢已滿/擴充船塢」，先安全取消後再拋出 DockFullError 讓引擎自動整理船塢
             dialog_boxes = [b for b in scanned if 200 <= b.cx <= 1080 and 120 <= b.cy <= 620]
             if self.stop_on_dock_full and self.vision.ocr.find_first(image, KW["dock_full"], boxes=dialog_boxes) is not None:
@@ -274,14 +313,18 @@ class GameNavigator:
         # 0b. 純掉落機率說明視窗（例如大艦隊補給包『少量鑽石0.20%』，無確定/購買按鈕）-> 點右上紅 X 關閉
         if is_probability_info_popup(image, scanned, self.vision):
             logger.info("關閉獎勵掉落機率說明視窗（非消費彈窗）")
-            x_btn = next(
-                (b for b in scanned if b.norm_text in ("x", "×", "✕") and 760 <= b.cx <= 980 and 120 <= b.cy <= 280),
-                None,
-            )
-            if x_btn is not None:
-                self.device.tap(x_btn.cx, x_btn.cy, label="關閉機率說明X")
+            red_x = find_red_dialog_close_x(image)
+            if red_x is not None:
+                self.device.tap(red_x[0], red_x[1], label="關閉機率說明紅X")
             else:
-                self.device.tap(889, 194, label="關閉機率說明紅X")
+                x_btn = next(
+                    (b for b in scanned if b.norm_text in ("x", "×", "✕") and 760 <= b.cx <= 980 and 120 <= b.cy <= 280),
+                    None,
+                )
+                if x_btn is not None:
+                    self.device.tap(x_btn.cx, x_btn.cy, label="關閉機率說明X")
+                else:
+                    self.device.tap(889, 194, label="關閉機率說明紅X")
             return True
 
         # 0c. 戰鬥暫停彈窗（絕不卡死或亂點退出；點『繼續戰鬥』讓自動作戰跑完）
