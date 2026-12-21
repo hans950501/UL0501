@@ -174,9 +174,9 @@ KW = {
     "commission_last_fleet": ("使用上次陣容", "上次陣容", "上次隊伍", "上次編隊"),
     "commission_start": ("開始", "開始委託", "出發", "START"),
     "commission_urgent": ("緊急委託", "限時委託", "限時"),
-    "commission_daily": ("日常委託", "日常"),
+    "commission_daily": ("每日", "日常委託", "日常"),
     "commission_furniture": ("家具幣", "傢俱幣", "家具"),
-    "commission_oil": ("石油", "燃料"),
+    "commission_oil": ("石油", "燃料", "OIL"),
 
     "living_area": ("生活區",),
     "living_overlay_markers": ("養成計劃", "宿舍計劃", "指揮喵", "島嶼計劃"),

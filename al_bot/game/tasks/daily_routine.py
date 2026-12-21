@@ -13,6 +13,7 @@ import re
 from typing import Any
 
 from al_bot.game.constants import KW, POS, ROI_REGIONS
+from al_bot.game.navigator import detect_dialog_gem_danger
 from al_bot.game.tasks.base import BaseTask, TaskResult
 from al_bot.logger import get_logger
 from al_bot.vision.text_norm import normalize_text, text_matches
@@ -84,7 +85,7 @@ def score_commission_card(
     max_num = max([n for n in nums if n <= 5000], default=0)
 
     if priority == "oil":
-        if text_matches(card_text, ("石油", "燃料", "油田", "油")):
+        if text_matches(card_text, ("石油", "燃料", "油田", "油", "OIL")):
             return 1000 + max_num, is_major
         return 100 + min(max_num, 50), is_major
 
@@ -348,12 +349,13 @@ class DailyRoutineTask(BaseTask):
                     self.device.sleep(0.75)
                 claimed += 1
 
-        # Step B: 掃描緊急與日常委託，依評分規則挑選最佳委託派遣
+        # Step B: 掃描緊急與每日委託，依評分規則挑選最佳委託派遣
         for _ in range(4):
             img = self.nav.capture()
-            ratio = self.vision.ocr.read_ratio(img, (200, 15, 520, 90))
-            if ratio and ratio[0] >= ratio[1] and ratio[1] > 0:
-                logger.info("委託欄位已滿（%d/%d），結束派遣", ratio[0], ratio[1])
+            # 實機右上角顯示「可派出艦隊 4/4」（剩餘空位/總欄位）：0/4 才代表已滿！
+            ratio = self.vision.ocr.read_ratio(img, (820, 15, 1180, 90))
+            if ratio and ratio[1] > 0 and ratio[0] <= 0:
+                logger.info("可派出艦隊已用盡（%d/%d），結束派遣", ratio[0], ratio[1])
                 break
 
             best_choice = self._find_best_commission_across_tabs(rules)
@@ -477,7 +479,15 @@ class DailyRoutineTask(BaseTask):
         self.device.sleep(1.0)
 
         img2 = self.nav.capture()
-        conf = self.vision.ocr.find_first(img2, KW["confirm"], roi=ROI_REGIONS["dialog_buttons"])
+        boxes2 = self.vision.ocr.scan(img2)
+        danger = detect_dialog_gem_danger(img2, boxes2, self.vision)
+        if danger is not None:
+            logger.warning("委託確認彈窗觸發零鑽石防護（%s），立即取消！", danger)
+            cancel = self.vision.ocr.find_first(img2, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"], boxes=boxes2)
+            if cancel:
+                self.device.tap(cancel.cx, cancel.cy, label="取消危險委託彈窗")
+            return False
+        conf = self.vision.ocr.find_first(img2, KW["confirm"], roi=ROI_REGIONS["dialog_buttons"], boxes=boxes2)
         if conf:
             self.device.tap(conf.cx, conf.cy, label="確認開始委託")
             self.device.sleep(1.0)
