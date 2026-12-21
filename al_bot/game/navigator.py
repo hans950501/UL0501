@@ -119,19 +119,72 @@ class GameNavigator:
             logger.warning("儲存除錯截圖失敗：%s", exc)
             return None
 
+    def _count_bottom_bar_hits(self, image: np.ndarray, boxes: list[OCRBox]) -> int:
+        bx1, by1, bx2, by2 = ROI_REGIONS["bottom_bar"]
+        bottom_boxes = [b for b in boxes if bx1 <= b.cx <= bx2 and by1 <= b.cy <= by2]
+        hits = 0
+        for kw in KW["main_bottom_markers"]:
+            if self.vision.ocr.find_first(image, kw, boxes=bottom_boxes) is not None:
+                hits += 1
+        return hits
+
+    def is_dorm_page(self, image: np.ndarray, boxes: list[OCRBox] | None = None) -> bool:
+        """判斷目前是否位於後宅介面（右上角『目前樓層』為付費開二層按鈕，嚴禁當回主頁點）."""
+        scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
+        return self.vision.ocr.find_first(image, KW["dorm_markers"], boxes=scanned) is not None
+
+    def is_living_overlay(self, image: np.ndarray, boxes: list[OCRBox] | None = None) -> bool:
+        """判斷目前是否開啟母港『生活區』彈窗（右側有『養成計劃 / 宿舍計劃』，嚴禁誤點）."""
+        scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
+        return self.vision.ocr.find_first(image, KW["living_overlay_markers"], boxes=scanned) is not None
+
+    def is_interactive_room(self, image: np.ndarray, boxes: list[OCRBox] | None = None) -> bool:
+        """判斷目前是否卡在 3D 角色互動房間（右上角『隱藏』且無底部母港導航列）."""
+        scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
+        if self.is_dorm_page(image, scanned):
+            return False
+        top_right = [b for b in scanned if b.cx >= 1050 and b.cy <= 100]
+        if self.vision.ocr.find_first(image, KW["interactive_room_markers"], boxes=top_right) is None:
+            return False
+        return self._count_bottom_bar_hits(image, scanned) == 0
+
+    def is_battle_menu(self, image: np.ndarray, boxes: list[OCRBox] | None = None) -> bool:
+        """判斷目前是否位於『出擊』入口頁."""
+        scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
+        if self.is_main_page(image, scanned):
+            return False
+        hits = 0
+        for kw in KW["battle_menu_markers"]:
+            if self.vision.ocr.find_first(image, kw, boxes=scanned) is not None:
+                hits += 1
+                if hits >= 2:
+                    return True
+        return False
+
     def is_main_page(self, image: np.ndarray, boxes: list[OCRBox] | None = None) -> bool:
-        """判斷目前是否在母港主頁（至少命中 2 個母港按鈕特徵，且未被公告/簽到彈窗遮擋）."""
+        """判斷目前是否在母港主頁（嚴格驗證底部導航列，排除公告/簽到/後宅/生活區/3D互動房/子頁）."""
         scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
         if self.vision.ocr.find_first(image, KW["announcement"], boxes=scanned) is not None:
             return False
         if self.vision.ocr.find_first(image, KW["daily_checkin"], boxes=scanned) is not None:
             return False
-        hit_count = 0
-        for kw in KW["main_page_markers"]:
-            if self.vision.ocr.find_first(image, kw, boxes=scanned) is not None:
-                hit_count += 1
-                if hit_count >= 2:
-                    return True
+        if self.vision.ocr.find_first(image, KW["event_list_page"], boxes=scanned) is not None:
+            return False
+        if self.is_dorm_page(image, scanned):
+            return False
+        if self.is_living_overlay(image, scanned):
+            return False
+        if self.is_interactive_room(image, scanned):
+            return False
+
+        bottom_hits = self._count_bottom_bar_hits(image, scanned)
+        if bottom_hits >= 3:
+            return True
+        if bottom_hits >= 2:
+            mx1, my1, mx2, my2 = ROI_REGIONS["main_battle_area"]
+            battle_boxes = [b for b in scanned if mx1 <= b.cx <= mx2 and my1 <= b.cy <= my2]
+            if self.vision.ocr.find_first(image, KW["battle_entry"], boxes=battle_boxes) is not None:
+                return True
         return False
 
     def handle_common_popups(
@@ -158,6 +211,10 @@ class GameNavigator:
                 self.device.tap(cancel.cx, cancel.cy, label="零鑽石防護-取消")
             else:
                 self.device.tap(*POS["safe_blank"], label="零鑽石防護-關閉")
+            # 若此鑽石彈窗本身是「船塢已滿/擴充船塢」，先安全取消後再拋出 DockFullError 讓引擎自動整理船塢
+            dialog_boxes = [b for b in scanned if 200 <= b.cx <= 1080 and 120 <= b.cy <= 620]
+            if self.stop_on_dock_full and self.vision.ocr.find_first(image, KW["dock_full"], boxes=dialog_boxes) is not None:
+                raise DockFullError("偵測到船塢已滿（已安全取消擴充鑽石彈窗），交由船塢整理流程處理。")
             return True
 
         # 1. 船塢已滿保護
@@ -190,8 +247,9 @@ class GameNavigator:
             return True
 
         # 4. 遊戲公告彈窗（優先用範本 -> 右上角 OCR 的 X -> 新版公告精準座標 (1203, 93) -> 外側遮罩/返回鍵）
-        if self.vision.ocr.find_first(image, KW["announcement"], boxes=scanned) is not None:
-            logger.info("關閉遊戲公告彈窗")
+        ann_hit = self.vision.ocr.find_first(image, KW["announcement"], boxes=scanned)
+        if ann_hit is not None:
+            logger.info("關閉遊戲公告彈窗（命中：%s）", ann_hit.text)
             close_btn = self.vision.find_button(image, template_name="btn_close_x")
             if close_btn:
                 self.device.tap(close_btn.cx, close_btn.cy, label="關閉公告(範本)")
@@ -270,6 +328,21 @@ class GameNavigator:
             if self.handle_common_popups(img, boxes):
                 self.device.sleep(1.5)
                 continue
+            if self.is_dorm_page(img, boxes):
+                logger.info("偵測到啟動時停留在後宅，點擊左上角黃色返回鍵回母港")
+                self.device.tap(*POS["dorm_back"], label="後宅左上返回")
+                self.device.sleep(1.5)
+                continue
+            if self.is_living_overlay(img, boxes):
+                logger.info("偵測到啟動時停留在生活區彈窗，點擊左側安全區關閉")
+                self.device.tap(*POS["living_dismiss"], label="關閉生活區彈窗")
+                self.device.sleep(1.2)
+                continue
+            if self.is_interactive_room(img, boxes):
+                logger.info("偵測到啟動時停留在角色互動房，點擊左上安全牆面推進對話")
+                self.device.tap(*POS["room_blank"], label="互動房點空白推進對話")
+                self.device.sleep(1.2)
+                continue
             # 若仍停留在雷電模擬器桌面，直接點擊「碧藍航線」圖示啟動
             if self.vision.ocr.find_first(img, ("雷電商店", "搜索熱門遊戲", "System Apps"), boxes=boxes) is not None:
                 al_icon = self.vision.ocr.find_first(img, ("碧藍航線",), boxes=boxes)
@@ -310,18 +383,44 @@ class GameNavigator:
                 self.device.sleep(1.5)
                 continue
 
-            # 優先點擊右上角房子圖示（回主頁）或左上角返回鍵
-            home_btn = self.vision.find_button(img, template_name="btn_home")
-            if home_btn:
-                self.device.tap(home_btn.cx, home_btn.cy, label="回主頁圖示")
-            elif step % 2 == 0:
-                self.device.tap(*POS["top_home"], label="右上回主頁")
-            else:
+            # 後宅嚴禁點擊右上角 (1234, 34)（那是「目前樓層 1F ⇄」，會跳出 500 鑽石開二層彈窗！）
+            if self.is_dorm_page(img, boxes):
+                logger.info("目前在後宅，強制點擊左上角黃色 < 返回鍵 (%s) 離開", POS["dorm_back"])
+                self.device.tap(*POS["dorm_back"], label="後宅左上返回")
+                self.device.sleep(1.5)
+                continue
+
+            # 生活區半透明彈窗：點左側安全邊緣關閉，嚴禁誤點右側「養成計劃 / 宿舍計劃」
+            if self.is_living_overlay(img, boxes):
+                logger.info("偵測到生活區彈窗，點擊左側安全區關閉")
+                self.device.tap(*POS["living_dismiss"], label="關閉生活區彈窗")
+                self.device.sleep(1.2)
+                continue
+
+            # 3D 角色互動房間（右上角有「隱藏」、對話開啟時無返回鍵）：點左上安全牆面推進對話直到返回鍵出現
+            if self.is_interactive_room(img, boxes):
+                back_btn = self.vision.find_button(img, template_name="btn_back")
+                if back_btn:
+                    self.device.tap(back_btn.cx, back_btn.cy, label="互動房返回")
+                else:
+                    logger.info("偵測到 3D 角色互動房，點擊安全牆面 (%s) 結束對話以顯示返回鍵", POS["room_blank"])
+                    self.device.tap(*POS["room_blank"], label="互動房點空白推進對話")
+                self.device.sleep(1.2)
+                continue
+
+            # 優先使用左上角返回鍵（避免不明頁面誤觸右上功能鈕）；奇數步再嘗試回主頁圖示/右上房子
+            if step % 2 == 0:
                 back_btn = self.vision.find_button(img, template_name="btn_back")
                 if back_btn:
                     self.device.tap(back_btn.cx, back_btn.cy, label="返回鍵")
                 else:
                     self.device.tap(*POS["top_back"], label="左上返回")
+            else:
+                home_btn = self.vision.find_button(img, template_name="btn_home")
+                if home_btn:
+                    self.device.tap(home_btn.cx, home_btn.cy, label="回主頁圖示")
+                else:
+                    self.device.tap(*POS["top_home"], label="右上回主頁")
             self.device.sleep(1.2)
 
         self.save_debug_screenshot("return_main_failed")
@@ -385,7 +484,7 @@ class GameNavigator:
         return None
 
     def open_battle_menu(self) -> bool:
-        """從母港點擊『出擊』進入作戰選擇畫面."""
+        """從母港點擊『出擊』並驗證已進入出擊選擇畫面."""
         if not self.return_to_main():
             return False
         hit = self.find_and_tap(
@@ -396,8 +495,22 @@ class GameNavigator:
             timeout=6.0,
             label="主頁出擊",
         )
-        self.device.sleep(1.8)
-        return hit is not None
+        if hit is None:
+            return False
+        deadline = time.time() + 6.0
+        while time.time() < deadline:
+            self.device.sleep(1.2)
+            img = self.capture()
+            if self.vision.is_screen_dark(img):
+                continue
+            boxes = self.vision.ocr.scan(img)
+            if self.is_battle_menu(img, boxes):
+                return True
+            if self.handle_common_popups(img, boxes):
+                continue
+        self.save_debug_screenshot("battle_menu_enter_failed")
+        logger.warning("點擊『出擊』後未確認進入出擊選擇頁，已中止避免誤點")
+        return False
 
     def wait_battle_finish(self, timeout_sec: int = 240) -> bool:
         """等待一場戰鬥結束並自動點過結算畫面（低 CPU 輪詢）."""

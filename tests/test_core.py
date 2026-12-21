@@ -17,8 +17,8 @@ from al_bot.device.adb import ADBDevice
 from al_bot.device.ldplayer import LDPlayerController
 from al_bot.engine.runner import BotRunner
 from al_bot.engine.scheduler import DailyScheduler
-from al_bot.game.navigator import GameNavigator, detect_dialog_gem_danger
-from al_bot.game.tasks.daily_hard import parse_stage_code
+from al_bot.game.navigator import DockFullError, GameNavigator, detect_dialog_gem_danger
+from al_bot.game.tasks.daily_hard import detect_campaign_chapter, parse_stage_code
 from al_bot.game.tasks.daily_routine import (
     BookCandidate,
     choose_tactical_book,
@@ -395,7 +395,7 @@ class TestCoreModules(unittest.TestCase):
         """驗證全域零鑽石防護：文字與紅尖尖圖示彈窗均強制攔截並點擊取消，絕不按確定."""
         dev = _FakeDevice()
         vis = ScreenVision()
-        nav = GameNavigator(dev, vis, save_error_screenshots=False)  # type: ignore[arg-type]
+        nav = GameNavigator(dev, vis, stop_on_dock_full=False, save_error_screenshots=False)  # type: ignore[arg-type]
 
         # 情境 1：船塢擴充 / 購買皇家料理含鑽石文字彈窗
         blank = np.zeros((720, 1280, 3), dtype=np.uint8)
@@ -410,6 +410,14 @@ class TestCoreModules(unittest.TestCase):
         # 確認沒有點「確定(800, 500)」，而是點安全取消/關閉
         self.assertTrue(all(x < 700 for x, _, _ in dev.taps))
 
+        # 情境 1b：開啟 stop_on_dock_full 時，「擴充船塢」鑽石彈窗必須先取消（零鑽石），再拋出 DockFullError 觸發自動整理
+        dev_dock = _FakeDevice()
+        nav_dock = GameNavigator(dev_dock, vis, stop_on_dock_full=True, save_error_screenshots=False)  # type: ignore[arg-type]
+        with self.assertRaises(DockFullError):
+            nav_dock.handle_common_popups(blank, boxes=gem_text_boxes)
+        self.assertEqual(len(dev_dock.taps), 1)
+        self.assertTrue(all(x < 700 for x, _, _ in dev_dock.taps))
+
         # 情境 2：無「鑽石」文字、僅有紅尖尖洋紅圖示的彈窗（例如軍火商店 80 鑽石教材確認視窗）
         gem_img = np.zeros((720, 1280, 3), dtype=np.uint8)
         # 在彈窗中央繪製 BGR (110, 20, 235) -> HSV H≈167 高飽和洋紅鑽石圖示
@@ -423,6 +431,121 @@ class TestCoreModules(unittest.TestCase):
         self.assertIsNotNone(reason)
         assert reason is not None
         self.assertIn("鑽石", reason)
+
+    def test_navigation_excludes_dorm_living_room_and_wrong_pages(self) -> None:
+        """回歸測試：後宅/生活區彈窗/3D互動房/出擊頁不可誤判為母港，且退出方式安全."""
+        vis = ScreenVision()
+        # 使用中灰底圖避免觸發 return_to_main() 的全黑畫面略過邏輯
+        blank = np.full((720, 1280, 3), 120, dtype=np.uint8)
+
+        class _ScriptedOCR:
+            def __init__(self, boxes):
+                self._boxes = boxes
+
+            def scan(self, image, roi=None):
+                return list(self._boxes)
+
+            def find_first(self, image, keywords, roi=None, boxes=None):
+                kws = (keywords,) if isinstance(keywords, str) else tuple(keywords)
+                pool = self._boxes if boxes is None else boxes
+                for b in pool:
+                    if roi is not None and not (roi[0] <= b.cx <= roi[2] and roi[1] <= b.cy <= roi[3]):
+                        continue
+                    if text_matches(b.text, kws):
+                        return b
+                return None
+
+        class _OneStepDevice(_FakeDevice):
+            def screenshot(self):
+                return blank
+
+        # 1. 真實母港底部導航列 -> is_main_page 為 True
+        main_boxes = [
+            OCRBox("商店", "商店", 0.99, 100, 665, 150, 695),
+            OCRBox("船塢", "船坞", 0.99, 255, 665, 310, 695),
+            OCRBox("生活區", "生活区", 0.99, 550, 665, 620, 695),
+            OCRBox("科研", "科研", 0.99, 725, 665, 780, 695),
+            OCRBox("任務", "任务", 0.99, 885, 665, 935, 695),
+            OCRBox("出擊", "出击", 0.99, 1140, 500, 1230, 540),
+        ]
+        nav = GameNavigator(_OneStepDevice(), vis, save_error_screenshots=False)  # type: ignore[arg-type]
+        self.assertTrue(nav.is_main_page(blank, boxes=main_boxes))
+        self.assertFalse(nav.is_battle_menu(blank, boxes=main_boxes))
+
+        # 2. 出擊頁 / 任務頁（文字不在底部列）-> 絕不可誤判為母港
+        battle_boxes = [
+            OCRBox("主線", "主线", 0.99, 280, 480, 400, 530),
+            OCRBox("大型作戰", "大型作战", 0.99, 600, 400, 760, 450),
+            OCRBox("每日任務", "每日任务", 0.99, 660, 595, 760, 630),
+            OCRBox("委託任務", "委托任务", 0.99, 820, 595, 930, 630),
+            OCRBox("演習", "演习", 0.99, 990, 595, 1060, 630),
+        ]
+        self.assertFalse(nav.is_main_page(blank, boxes=battle_boxes))
+        self.assertTrue(nav.is_battle_menu(blank, boxes=battle_boxes))
+
+        tasklist_boxes = [
+            OCRBox("TASKLIST", "tasklist", 0.99, 120, 20, 250, 50),
+            OCRBox("任務", "任务", 0.99, 80, 150, 150, 190),
+            OCRBox("科研", "科研", 0.99, 450, 300, 520, 340),
+        ]
+        self.assertFalse(nav.is_main_page(blank, boxes=tasklist_boxes))
+
+        # 3. 後宅：is_main_page 為 False，return_to_main 必點左上黃色 < (62, 50)，嚴禁點右上 (1234, 34)
+        dorm_boxes = [
+            OCRBox("舒適度 376", "舒适度376", 0.99, 880, 35, 1010, 65),
+            OCRBox("目前樓層 1F", "目前楼层1f", 0.99, 1070, 35, 1200, 65),
+            OCRBox("食量 35581/40000", "食量35581/40000", 0.99, 200, 645, 340, 675),
+        ]
+        dev_dorm = _OneStepDevice()
+        vis_dorm = ScreenVision()
+        vis_dorm.ocr = _ScriptedOCR(dorm_boxes)  # type: ignore[assignment]
+        nav_dorm = GameNavigator(dev_dorm, vis_dorm, save_error_screenshots=False)  # type: ignore[arg-type]
+        self.assertTrue(nav_dorm.is_dorm_page(blank, boxes=dorm_boxes))
+        self.assertFalse(nav_dorm.is_main_page(blank, boxes=dorm_boxes))
+        self.assertFalse(nav_dorm.return_to_main(max_steps=2))
+        self.assertTrue(dev_dorm.taps)
+        self.assertTrue(all((x, y) == (62, 50) for x, y, _ in dev_dorm.taps))
+        self.assertFalse(any((x, y) == (1234, 34) for x, y, _ in dev_dorm.taps))
+
+        # 4. 生活區彈窗：is_main_page 為 False，return_to_main 點左側安全區 (50, 360)，不碰右側宿舍計劃
+        living_boxes = [
+            OCRBox("學院", "学院", 0.99, 190, 370, 260, 410),
+            OCRBox("後宅", "后宅", 0.99, 390, 370, 460, 410),
+            OCRBox("養成計劃", "养成计划", 0.99, 1020, 260, 1140, 295),
+            OCRBox("宿舍計劃", "宿舍计划", 0.99, 1020, 580, 1140, 620),
+            # 模擬半透明背景仍掃到底部列文字
+            OCRBox("商店", "商店", 0.60, 100, 665, 150, 695),
+            OCRBox("船塢", "船坞", 0.60, 255, 665, 310, 695),
+            OCRBox("生活區", "生活区", 0.60, 550, 665, 620, 695),
+        ]
+        dev_living = _OneStepDevice()
+        vis_living = ScreenVision()
+        vis_living.ocr = _ScriptedOCR(living_boxes)  # type: ignore[assignment]
+        nav_living = GameNavigator(dev_living, vis_living, save_error_screenshots=False)  # type: ignore[arg-type]
+        self.assertTrue(nav_living.is_living_overlay(blank, boxes=living_boxes))
+        self.assertFalse(nav_living.is_main_page(blank, boxes=living_boxes))
+        self.assertFalse(nav_living.return_to_main(max_steps=1))
+        self.assertEqual([(x, y) for x, y, _ in dev_living.taps], [(50, 360)])
+
+        # 5. 3D 角色互動房：右上角有「隱藏」、無底部列 -> 點左上安全牆面 (220, 220)
+        room_boxes = [
+            OCRBox("隱藏", "隐藏", 0.99, 1160, 25, 1220, 55),
+            OCRBox("怨仇", "怨仇", 0.99, 110, 555, 180, 585),
+        ]
+        dev_room = _OneStepDevice()
+        vis_room = ScreenVision()
+        vis_room.ocr = _ScriptedOCR(room_boxes)  # type: ignore[assignment]
+        nav_room = GameNavigator(dev_room, vis_room, save_error_screenshots=False)  # type: ignore[arg-type]
+        self.assertTrue(nav_room.is_interactive_room(blank, boxes=room_boxes))
+        self.assertFalse(nav_room.is_main_page(blank, boxes=room_boxes))
+        self.assertFalse(nav_room.return_to_main(max_steps=1))
+        self.assertEqual([(x, y) for x, y, _ in dev_room.taps], [(220, 220)])
+
+        # 6. 章節辨識 helper（支援 11-4、11—4、第11章、CH.11）
+        self.assertEqual(detect_campaign_chapter([OCRBox("11—4", "11—4", 0.95, 600, 300, 680, 340)]), 11)
+        self.assertEqual(detect_campaign_chapter([OCRBox("第 11 章", "第11章", 0.95, 200, 40, 320, 70)]), 11)
+        self.assertEqual(detect_campaign_chapter([OCRBox("CH.11", "ch.11", 0.95, 200, 40, 320, 70)]), 11)
+        self.assertIsNone(detect_campaign_chapter([OCRBox("TASKLIST", "tasklist", 0.95, 100, 30, 200, 60)]))
 
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")

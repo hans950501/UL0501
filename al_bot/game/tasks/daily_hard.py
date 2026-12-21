@@ -14,11 +14,28 @@ logger = get_logger("task.daily_hard")
 
 def parse_stage_code(stage: str) -> tuple[int, str]:
     """將關卡字串（如 '12-4' / '13-4'）解析為 (章節整數, 正規化關卡碼)."""
-    m = re.search(r"(\d{1,2})\s*[-—_]\s*(\d)", str(stage).strip())
+    m = re.search(r"(\d{1,2})\s*[-—–_]\s*(\d)", str(stage).strip())
     if not m:
         return 12, "12-4"
     chap = max(1, min(16, int(m.group(1))))
     return chap, f"{chap}-{m.group(2)}"
+
+
+def detect_campaign_chapter(boxes) -> int | None:
+    """從主線關卡畫面的 OCR 文字框辨識目前章節數（例如 11-4、第11章、CH.11）."""
+    for b in boxes:
+        m = re.search(r"(\d{1,2})\s*[-—–]\s*[1-4]", b.text)
+        if m:
+            chap = int(m.group(1))
+            if 1 <= chap <= 16:
+                return chap
+    for b in boxes:
+        m2 = re.search(r"(?:第\s*(\d{1,2})\s*章|CH\.?\s*(\d{1,2}))", b.text, flags=re.IGNORECASE)
+        if m2:
+            chap = int(m2.group(1) or m2.group(2))
+            if 1 <= chap <= 16:
+                return chap
+    return None
 
 
 class DailyHardTask(BaseTask):
@@ -58,14 +75,30 @@ class DailyHardTask(BaseTask):
                 logger.info("困難關卡今日剩餘次數為 0，結束")
                 break
 
-            # 點選目標關卡（如 12-4）
+            # 點選目標關卡（如 11-4，容許 OCR 將連字號誤認成 — / – / 空白）
             stage_hit = self.vision.find_button(
                 img,
                 template_name=f"hard_stage_{target_stage.replace('-', '_')}",
-                keywords=(target_stage, f"{target_stage} 困難"),
+                keywords=(
+                    target_stage,
+                    f"{target_stage} 困難",
+                    target_stage.replace("-", "—"),
+                    target_stage.replace("-", "–"),
+                ),
                 ocr_boxes=boxes,
             )
             if stage_hit is None:
+                m_stage = None
+                chap_s, sub_s = target_stage.split("-", 1)
+                pat = re.compile(rf"(?<!\d){re.escape(chap_s)}\s*[-—–]\s*{re.escape(sub_s)}(?!\d)")
+                for b in boxes:
+                    if pat.search(b.text):
+                        m_stage = b
+                        break
+                if m_stage is not None:
+                    stage_hit = type("StageHit", (), {"cx": m_stage.cx, "cy": m_stage.cy})()
+            if stage_hit is None:
+                self.nav.save_debug_screenshot("daily_hard_stage_not_found", img)
                 logger.warning("畫面上未找到關卡 %s，停止困難刷圖", target_stage)
                 break
 
@@ -123,41 +156,46 @@ class DailyHardTask(BaseTask):
             return False
 
         # 進入「主線」
-        self.nav.find_and_tap(
+        main_hit = self.nav.find_and_tap(
             template_name="btn_battle_main",
             keywords=("主線",),
             fallback_pos=POS["battle_main"],
             timeout=4.5,
             label="進入主線關卡",
         )
+        if main_hit is None:
+            return False
         self.device.sleep(2.0)
 
+        chk_img = self.nav.capture()
+        chk_boxes = self.vision.ocr.scan(chk_img)
+        if self.nav.is_battle_menu(chk_img, chk_boxes):
+            logger.warning("點擊『主線』後仍停留在出擊選單，中止困難關卡")
+            self.nav.save_debug_screenshot("daily_hard_enter_main_failed", chk_img)
+            return False
+
         # 確保切換至「困難」模式（左下常見有「困難」按鈕可切換）
-        img = self.nav.capture()
-        hard_btn = self.vision.ocr.find_first(img, KW["hard_mode_toggle"], roi=(0, 520, 320, 720))
+        hard_btn = self.vision.ocr.find_first(chk_img, KW["hard_mode_toggle"], roi=(0, 520, 320, 720))
         if hard_btn is not None:
             self.device.tap(hard_btn.cx, hard_btn.cy, label="切換困難模式")
             self.device.sleep(1.5)
 
-        # 調整章節至 target_chapter（左右箭頭）
+        # 調整章節至 target_chapter（左右箭頭）；不可在 cur_chap is None 時盲目回傳 True
+        unknown_retries = 0
         for _ in range(15):
             img = self.nav.capture()
-            boxes = self.vision.ocr.scan(img, roi=(100, 70, 1180, 620))
-            # 讀取目前畫面上出現的關卡章節號（例如 12-1 / 12-4）
-            cur_chap = None
-            for b in boxes:
-                m = re.search(r"(\d{1,2})\s*[-—]\s*[1-4]", b.text)
-                if m:
-                    cur_chap = int(m.group(1))
-                    break
+            boxes = self.vision.ocr.scan(img)
+            cur_chap = detect_campaign_chapter(boxes)
             if cur_chap is None:
-                # 嘗試從「第 X 章」讀取
-                for b in boxes:
-                    m2 = re.search(r"第\s*(\d{1,2})\s*章", b.text)
-                    if m2:
-                        cur_chap = int(m2.group(1))
-                        break
-            if cur_chap is None or cur_chap == target_chapter:
+                unknown_retries += 1
+                if unknown_retries >= 3:
+                    logger.warning("無法從主線困難畫面辨識目前章節數，已中止避免誤點")
+                    self.nav.save_debug_screenshot("daily_hard_chapter_unknown", img)
+                    return False
+                self.device.sleep(1.0)
+                continue
+            unknown_retries = 0
+            if cur_chap == target_chapter:
                 return True
             if cur_chap < target_chapter:
                 self.device.tap(1235, 360, label="下一章")
@@ -165,4 +203,5 @@ class DailyHardTask(BaseTask):
                 self.device.tap(45, 360, label="上一章")
             self.device.sleep(1.1)
 
-        return True
+        self.nav.save_debug_screenshot("daily_hard_chapter_timeout")
+        return False
