@@ -571,6 +571,78 @@ class TestCoreModules(unittest.TestCase):
         ]
         self.assertFalse(is_hard_mode_screen(campaign_normal_boxes))
 
+    def test_daily_hard_switches_chapter_before_toggling_hard_mode(self) -> None:
+        """回歸測試：從第 14 章進入時，必須先切回第 11 章再點困難模式（避免未開放困難章節點不動）."""
+        from al_bot.game.tasks.daily_hard import DailyHardTask
+
+        blank = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        scenes = [
+            # 剛進主線（第 14 章，普通，非 battle_menu）
+            [OCRBox("第14章", "第14章", 0.99, 130, 75, 210, 105), OCRBox("上一章", "上一章", 0.99, 30, 425, 85, 455)],
+            # 讀章節 loop 1：第 14 章 -> 點上一章
+            [OCRBox("第14章", "第14章", 0.99, 130, 75, 210, 105), OCRBox("上一章", "上一章", 0.99, 30, 425, 85, 455)],
+            # 讀章節 loop 2：第 11 章
+            [OCRBox("第11章", "第11章", 0.99, 130, 75, 210, 105), OCRBox("困難", "困难", 0.99, 90, 640, 145, 672)],
+            # 檢查模式：第 11 章仍為普通 -> 點困難
+            [OCRBox("第11章", "第11章", 0.99, 130, 75, 210, 105), OCRBox("困難", "困难", 0.99, 90, 640, 145, 672)],
+            # 驗證已切為困難模式（出現 3/3 與 普通）
+            [
+                OCRBox("第11章", "第11章", 0.99, 130, 75, 210, 105),
+                OCRBox("3/3", "3/3", 0.99, 95, 600, 140, 632),
+                OCRBox("普通", "普通", 0.99, 90, 640, 145, 672),
+            ],
+        ]
+
+        class _SeqOCR:
+            def __init__(self):
+                self.idx = 0
+
+            def _cur(self):
+                return scenes[min(self.idx, len(scenes) - 1)]
+
+            def scan(self, image, roi=None):
+                cur = self._cur()
+                self.idx += 1
+                return list(cur)
+
+            def find_first(self, image, keywords, roi=None, boxes=None):
+                kws = (keywords,) if isinstance(keywords, str) else tuple(keywords)
+                pool = self._cur() if boxes is None else boxes
+                for b in pool:
+                    if roi is not None and not (roi[0] <= b.cx <= roi[2] and roi[1] <= b.cy <= roi[3]):
+                        continue
+                    if text_matches(b.text, kws):
+                        return b
+                return None
+
+        class _StubNav:
+            def __init__(self):
+                self.device = _FakeDevice()
+                self.vision = ScreenVision()
+                self.vision.ocr = _SeqOCR()  # type: ignore[assignment]
+
+            def open_battle_menu(self):
+                return True
+
+            def find_and_tap(self, **kwargs):
+                self.device.tap(340, 360, label=kwargs.get("label", ""))
+                return object()
+
+            def capture(self):
+                return blank
+
+            def is_battle_menu(self, img, boxes):
+                return False
+
+            def save_debug_screenshot(self, tag, img=None):
+                return None
+
+        nav = _StubNav()
+        task = DailyHardTask(nav, {"daily_hard": {"target_stage": "11-4"}})  # type: ignore[arg-type]
+        self.assertTrue(task._enter_main_campaign_hard(11))
+        labels = [lbl for _, _, lbl in nav.device.taps]
+        self.assertEqual(labels, ["進入主線關卡", "上一章(OCR)", "切換困難模式"])
+
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")
         dev = ADBDevice(ld, instance_index=0)
