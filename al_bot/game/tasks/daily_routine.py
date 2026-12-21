@@ -82,6 +82,45 @@ def extract_level_from_text(text: str) -> int | None:
     return None
 
 
+def group_commission_cards(boxes: list[Any]) -> list[tuple[list[Any], int]]:
+    """
+    依實測委託卡片標題（Lv. / MISSION）將 OCR 文字框穩定分組為單張卡片（高度約 138px），
+    避免舊版 65px 距離把「高階科研任務」與下方的「進行中 07:50:45」拆成兩列！
+    回傳 [(card_boxes, center_y), ...]。
+    """
+    anchors_raw = sorted(
+        (
+            b.y1
+            for b in boxes
+            if (re.search(r"lv\.?\s*\d+", b.text, flags=re.IGNORECASE) or "MISSION" in b.text.upper())
+            and 85 <= b.y1 < 610
+        )
+    )
+    anchors: list[int] = []
+    for y in anchors_raw:
+        if not anchors or abs(y - anchors[-1]) > 45:
+            anchors.append(y)
+
+    if not anchors:
+        # 備援：以固定卡片列高 135px 切分
+        rows: list[list[Any]] = []
+        for b in sorted(boxes, key=lambda x: (x.cy, x.cx)):
+            if not rows or abs(b.cy - rows[-1][0].cy) > 115:
+                rows.append([b])
+            else:
+                rows[-1].append(b)
+        return [(r, int(sum(b.cy for b in r) / len(r))) for r in rows]
+
+    cards: list[tuple[list[Any], int]] = []
+    for i, ay in enumerate(anchors):
+        y_top = ay - 18
+        y_bot = (anchors[i + 1] - 18) if (i + 1 < len(anchors)) else min(675, ay + 128)
+        card_boxes = [b for b in boxes if y_top <= b.cy < y_bot]
+        if card_boxes:
+            cards.append((card_boxes, min(635, ay + 58)))
+    return cards
+
+
 def score_commission_card(
     card_text: str,
     *,
@@ -121,7 +160,10 @@ def score_commission_card(
 
     if priority == "oil":
         if text_matches(card_text, ("石油", "燃料", "油田", "油", "OIL")):
-            return 1000 + max_num, is_major
+            # 優先取範圍獎勵上限（如 140~220 -> 220），避免 EXP 360 壓過石油差異導致平手
+            rng_nums = [int(m.group(2)) for m in re.finditer(r"(\d{2,4})\s*[~～\-]\s*(\d{2,4})", card_text)]
+            oil_score = max(rng_nums) if rng_nums else max_num
+            return 1000 + oil_score, is_major
         return 100 + min(max_num, 50), is_major
 
     if priority == "coin":
@@ -528,26 +570,27 @@ class DailyRoutineTask(BaseTask):
                 self.device.sleep(1.0)
 
             img = self.nav.capture()
-            boxes = self.vision.ocr.scan(img, roi=(260, 100, 1250, 690))
-            # 依 Y 軸將委託清單分成水平列（每張委託卡高度約 110~135px）
-            rows: list[list[Any]] = []
-            for b in sorted(boxes, key=lambda x: (x.cy, x.cx)):
-                if not rows or abs(b.cy - rows[-1][0].cy) > 65:
-                    rows.append([b])
-                else:
-                    rows[-1].append(b)
+            boxes = self.vision.ocr.scan(img, roi=(150, 90, 1250, 690))
+            cards = group_commission_cards(boxes)
 
-            for row in rows:
+            for row, card_cy in cards:
                 row_text = " ".join(b.text for b in row)
                 if text_matches(row_text, ("進行中", "剩餘時間", "已完成")):
                     continue
-                if not text_matches(row_text, ("前往", "小時", "委託", "科研", "石油", "物資", "家具", "魔方", "自主", "護航")):
+                is_commission_card = text_matches(
+                    row_text,
+                    (
+                        "前往", "小時", "委託", "科研", "石油", "物資", "家具", "魔方",
+                        "自主", "護航", "資源開發", "戰術研發", "OIL", "EXP", "MISSION", "機率獲取",
+                    ),
+                ) or re.search(r"\d{2}:\d{2}:\d{2}", row_text) is not None
+                if not is_commission_card:
                     continue
                 sc, is_major = score_commission_card(row_text, is_urgent=is_urgent, rules=rules)
                 # 點擊卡片右側「前往」或卡片中央
                 go_box = next((b for b in row if text_matches(b.text, ("前往",))), None)
-                tx = go_box.cx if go_box else 980
-                ty = go_box.cy if go_box else int(sum(b.cy for b in row) / len(row))
+                tx = go_box.cx if go_box else 640
+                ty = go_box.cy if go_box else card_cy
                 cand = (is_urgent, tx, ty, row_text, sc, is_major)
                 if best is None or sc > best[4]:
                     best = cand

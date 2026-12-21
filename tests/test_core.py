@@ -36,6 +36,7 @@ from al_bot.game.tasks.daily_routine import (
     build_tactical_grid_candidates,
     choose_tactical_book,
     extract_level_from_text,
+    group_commission_cards,
     resolve_dorm_food_slot,
     score_commission_card,
     score_guild_submission,
@@ -1149,6 +1150,28 @@ class TestCoreModules(unittest.TestCase):
         self.assertIn("領取合作社", labels)
         self.assertIn("領取大講堂", labels)
         self.assertIn("關閉快捷抽屜", labels)
+
+    def test_group_commission_cards_keeps_running_status_and_oil_range(self) -> None:
+        """實測委託卡片高度 ~140px，必須把 Lv.50 標題與下方『進行中』合為同一張卡片."""
+        boxes = [
+            OCRBox("Lv.50", "lv50", 0.99, 180, 95, 225, 118),
+            OCRBox("高階科研任務", "高阶科研任务", 0.99, 440, 125, 580, 155),
+            OCRBox("進行中", "进行中", 0.99, 360, 175, 430, 200),
+            OCRBox("Lv.15", "lv15", 0.99, 180, 235, 225, 258),
+            OCRBox("日常資源開發IV", "日常资源开发iv", 0.99, 440, 270, 580, 298),
+            OCRBox("OIL 02:00:00 360 120~200", "oil 02:00:00 360 120~200", 0.99, 440, 315, 760, 342),
+            OCRBox("Lv.40", "lv40", 0.99, 180, 375, 225, 398),
+            OCRBox("日常資源開發VI", "日常资源开发vi", 0.99, 440, 410, 580, 438),
+            OCRBox("OIL 02:00:00 360 140~220", "oil 02:00:00 360 140~220", 0.99, 440, 455, 760, 482),
+        ]
+        cards = group_commission_cards(boxes)
+        self.assertEqual(len(cards), 3)
+        c0_txt = " ".join(b.text for b in cards[0][0])
+        self.assertIn("高階科研任務", c0_txt)
+        self.assertIn("進行中", c0_txt)
+        s_iv, _ = score_commission_card(" ".join(b.text for b in cards[1][0]), is_urgent=False, rules={"normal_priority": "oil"})
+        s_vi, _ = score_commission_card(" ".join(b.text for b in cards[2][0]), is_urgent=False, rules={"normal_priority": "oil"})
+        self.assertGreater(s_vi, s_iv)
 
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")
