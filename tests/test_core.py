@@ -737,6 +737,59 @@ class TestCoreModules(unittest.TestCase):
         nav.ensure_game_ready(auto_start=False, timeout_sec=10)
         self.assertEqual([(x, y) for x, y, _ in dev.taps], [(58, 48)])
 
+    def test_pause_dialog_resumes_and_in_battle_does_not_tap_pause(self) -> None:
+        """回歸測試：戰鬥中不可誤判『今日不再提示』為公告去點右上暫停；遇暫停彈窗須點『繼續戰鬥』."""
+        blank = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        vis = ScreenVision()
+
+        # 1. 『今日不再提示』不可誤觸公告彈窗關閉 X (1203, 93)
+        dev1 = _FakeDevice()
+        nav1 = GameNavigator(dev1, vis, save_error_screenshots=False)  # type: ignore[arg-type]
+        hint_boxes = [OCRBox("今日不再提示", "今日不再提示", 0.99, 580, 510, 700, 535)]
+        self.assertFalse(nav1.handle_common_popups(blank, boxes=hint_boxes))
+        self.assertEqual(dev1.taps, [])
+
+        # 2. 暫停彈窗 -> 點擊『繼續戰鬥』而非『退出戰鬥』
+        pause_boxes = [
+            OCRBox("暫停", "暂停", 0.99, 320, 160, 400, 195),
+            OCRBox("退出戰鬥", "退出战斗", 0.99, 440, 485, 580, 535),
+            OCRBox("繼續戰鬥", "继续战斗", 0.99, 680, 485, 830, 535),
+        ]
+        dev2 = _FakeDevice()
+        nav2 = GameNavigator(dev2, vis, save_error_screenshots=False)  # type: ignore[arg-type]
+        self.assertTrue(nav2.is_pause_dialog(blank, boxes=pause_boxes))
+        self.assertTrue(nav2.handle_common_popups(blank, boxes=pause_boxes))
+        self.assertEqual([(x, y) for x, y, _ in dev2.taps], [(755, 510)])
+
+        # 3. 戰鬥中（左上『停止自律』）-> return_to_main 絕不可點擊右上暫停 (1234, 34)
+        battle_boxes = [OCRBox("停止自律", "停止自律", 0.99, 30, 15, 130, 45)]
+
+        class _BattleOCR:
+            def scan(self, image, roi=None):
+                return list(battle_boxes)
+
+            def find_first(self, image, keywords, roi=None, boxes=None):
+                kws = (keywords,) if isinstance(keywords, str) else tuple(keywords)
+                pool = battle_boxes if boxes is None else boxes
+                for b in pool:
+                    if roi is not None and not (roi[0] <= b.cx <= roi[2] and roi[1] <= b.cy <= roi[3]):
+                        continue
+                    if text_matches(b.text, kws):
+                        return b
+                return None
+
+        class _BattleDev(_FakeDevice):
+            def screenshot(self):
+                return blank
+
+        dev3 = _BattleDev()
+        vis3 = ScreenVision()
+        vis3.ocr = _BattleOCR()  # type: ignore[assignment]
+        nav3 = GameNavigator(dev3, vis3, save_error_screenshots=False)  # type: ignore[arg-type]
+        self.assertTrue(nav3.is_in_battle(blank, boxes=battle_boxes))
+        self.assertFalse(nav3.return_to_main(max_steps=2))
+        self.assertEqual(dev3.taps, [])
+
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")
         dev = ADBDevice(ld, instance_index=0)

@@ -146,14 +146,21 @@ class DailyHardTask(BaseTask):
                 break
             self.device.sleep(2.5)
 
-            # 若進圖後未開自律尋敵則嘗試點一次右下自律尋敵，然後等待戰鬥通關
+            # 若進圖後未開自律尋敵則嘗試點一次右下自律尋敵，然後等待連續戰鬥通關（選 3 次會自動打完 3 次！）
             auto_btn = self.vision.ocr.find_first(
                 self.nav.capture(), ("自律尋敵",), roi=ROI_REGIONS["opsi_bottom_right"]
             )
             if auto_btn:
                 self.device.tap(auto_btn.cx, auto_btn.cy, label="困難關卡啟動自律")
 
-            if self.nav.wait_battle_finish(timeout_sec=240):
+            if self.nav.wait_battle_finish(timeout_sec=600, expect_continuous=True):
+                # 檢查是否已經由遊戲內連續出擊將今日剩餘次數打完（0/3）
+                after_img = self.nav.capture()
+                after_boxes = self.vision.ocr.scan(after_img)
+                if self.vision.ocr.find_first(after_img, ("0/3", "今日次數已用完"), boxes=after_boxes) is not None:
+                    clears = max_runs
+                    logger.info("困難 %s 連續出擊已完成（今日次數已用完 0/3）", target_stage)
+                    break
                 clears += 1
                 self.device.sleep(2.0)
                 # 跳出「再次前往」時若還要打下一場可以直接點

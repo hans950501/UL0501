@@ -192,6 +192,22 @@ class GameNavigator:
                     return True
         return False
 
+    def is_pause_dialog(self, image: np.ndarray, boxes: list[OCRBox] | None = None) -> bool:
+        """判斷目前是否停留在戰鬥『暫停 PAUSE』彈窗（含『繼續戰鬥』與『退出戰鬥』）."""
+        scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
+        return (
+            self.vision.ocr.find_first(image, ("繼續戰鬥",), boxes=scanned) is not None
+            and self.vision.ocr.find_first(image, ("退出戰鬥",), boxes=scanned) is not None
+        )
+
+    def is_in_battle(self, image: np.ndarray, boxes: list[OCRBox] | None = None) -> bool:
+        """判斷目前是否正在自動戰鬥畫面中（左上角有『停止自律 / 自律戰鬥』，右上角為『暫停 ||』）."""
+        scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
+        if self.is_pause_dialog(image, scanned):
+            return False
+        top_left = [b for b in scanned if b.cx <= 280 and b.cy <= 110]
+        return self.vision.ocr.find_first(image, KW["in_battle_hud"], boxes=top_left) is not None
+
     def is_main_page(self, image: np.ndarray, boxes: list[OCRBox] | None = None) -> bool:
         """判斷目前是否在母港主頁（嚴格驗證底部導航列，排除公告/簽到/後宅/生活區/3D互動房/子頁）."""
         scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
@@ -267,6 +283,15 @@ class GameNavigator:
             else:
                 self.device.tap(889, 194, label="關閉機率說明紅X")
             return True
+
+        # 0c. 戰鬥暫停彈窗（絕不卡死或亂點退出；點『繼續戰鬥』讓自動作戰跑完）
+        if self.is_pause_dialog(image, scanned):
+            resume = self.vision.ocr.find_first(image, ("繼續戰鬥",), boxes=scanned)
+            if resume is not None:
+                logger.info("偵測到戰鬥暫停彈窗，自動點擊『繼續戰鬥』")
+                self.device.tap(resume.cx, resume.cy, label="繼續戰鬥")
+                self.device.sleep(1.0)
+                return True
 
         # 1. 船塢已滿保護
         if self.vision.ocr.find_first(image, KW["dock_full"], boxes=scanned) is not None:
@@ -443,6 +468,12 @@ class GameNavigator:
                 self.device.sleep(1.5)
                 continue
 
+            # 若目前正在戰鬥畫面中，嚴禁點擊 (1234, 34)（那是暫停 ||）或 (58, 48)（停止自律）！
+            if self.is_in_battle(img, boxes):
+                logger.info("目前仍在戰鬥中，等待自動戰鬥結束後再返回母港（不誤按暫停）...")
+                self.device.sleep(2.5)
+                continue
+
             # 後宅嚴禁點擊右上角 (1234, 34)（那是「目前樓層 1F ⇄」，會跳出 500 鑽石開二層彈窗！）
             if self.is_dorm_page(img, boxes):
                 logger.info("目前在後宅，強制點擊左上角黃色 < 返回鍵 (%s) 離開", POS["dorm_back"])
@@ -572,9 +603,13 @@ class GameNavigator:
         logger.warning("點擊『出擊』後未確認進入出擊選擇頁，已中止避免誤點")
         return False
 
-    def wait_battle_finish(self, timeout_sec: int = 240) -> bool:
-        """等待一場戰鬥結束並自動點過結算畫面（低 CPU 輪詢）."""
-        logger.info("等待戰鬥與結算完成（最長 %d 秒）...", timeout_sec)
+    def wait_battle_finish(self, timeout_sec: int = 240, *, expect_continuous: bool = False) -> bool:
+        """
+        等待一場戰鬥（或連續自動作戰）結束並自動點過結算畫面（低 CPU 輪詢）。
+        當 expect_continuous=True（如困難 11-4 自動 3 次連刷）時，不會在第一個『確認』就提前返回，
+        而是持續等待直到真正回到主線章節地圖/母港/再次前往畫面，避免過場期間誤判並狂按暫停。
+        """
+        logger.info("等待戰鬥與結算完成（最長 %d 秒，連續作戰=%s）...", timeout_sec, expect_continuous)
         deadline = time.time() + timeout_sec
         saw_result = False
         while time.time() < deadline:
@@ -584,9 +619,10 @@ class GameNavigator:
                 continue
             boxes = self.vision.ocr.scan(img)
 
-            # 檢查異常彈窗（含船塢已滿）
+            # 檢查異常彈窗（含船塢已滿、戰鬥暫停繼續）
             if self.handle_common_popups(img, boxes):
-                saw_result = True
+                if not self.is_pause_dialog(img, boxes):
+                    saw_result = True
                 continue
 
             # 戰鬥結算常見確認按鈕
@@ -596,20 +632,30 @@ class GameNavigator:
                 self.device.tap(confirm.cx, confirm.cy, label="結算確認")
                 saw_result = True
                 self.device.sleep(1.5)
-                # 再檢查一次是否仍有下一層結算或再次前往
+                if expect_continuous:
+                    continue
+                # 單場模式：再檢查一次是否仍有下一層結算或再次前往
                 img2 = self.capture()
                 boxes2 = self.vision.ocr.scan(img2)
                 if self.vision.ocr.find_first(img2, KW["confirm"], boxes=boxes2) is None:
                     return True
                 continue
 
-            # 若已看到結算且回到主選單/地圖介面即結束
-            if saw_result and (
-                self.is_main_page(img, boxes)
-                or self.vision.ocr.find_first(img, KW["quick_battle"], boxes=boxes) is not None
-                or self.vision.ocr.find_first(img, KW["opsi_overview"], boxes=boxes) is not None
-            ):
-                return True
+            # 連續作戰模式下，若已出現明顯回到主線章節地圖 / 母港 / 再次前往，才判定全部完成
+            if saw_result:
+                on_campaign_map = any(
+                    (b.text.startswith("第") and "章" in b.text) or b.norm_text in ("上一章", "下一章")
+                    for b in boxes
+                )
+                on_done_screen = (
+                    self.is_main_page(img, boxes)
+                    or on_campaign_map
+                    or self.vision.ocr.find_first(img, KW["go_again"], boxes=boxes) is not None
+                    or self.vision.ocr.find_first(img, KW["quick_battle"], boxes=boxes) is not None
+                    or self.vision.ocr.find_first(img, KW["opsi_overview"], boxes=boxes) is not None
+                )
+                if on_done_screen and not self.is_in_battle(img, boxes):
+                    return True
 
         self.save_debug_screenshot("battle_timeout")
         logger.warning("等待戰鬥結算逾時（%d 秒）", timeout_sec)

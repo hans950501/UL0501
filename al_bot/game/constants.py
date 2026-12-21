@@ -131,7 +131,9 @@ KW = {
 
     # 登入與公告
     "login_enter": ("點擊螢幕", "進入遊戲", "開始遊戲", "點擊開始"),
-    "announcement": ("活動公告", "系統公告", "遊戲公告", "ANNOUNCEMENTS", "今日不再顯示", "今日不再提示"),
+    "announcement": ("活動公告", "系統公告", "遊戲公告", "ANNOUNCEMENTS"),
+    "battle_pause_dialog": ("繼續戰鬥", "退出戰鬥"),
+    "in_battle_hud": ("停止自律", "自律戰鬥"),
     "daily_checkin": ("每月簽到", "每日簽到", "簽到"),
     # 活動總覽頁（左側分頁含「每月簽到」，不是彈窗，不能用點空白關閉）
     "event_list_page": ("活動總覽", "EVENT LIST"),
