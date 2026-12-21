@@ -95,6 +95,41 @@ def is_probability_info_popup(
     return vision.ocr.find_first(image, spend_or_confirm, boxes=dialog_boxes) is None
 
 
+def is_oil_commission_confirm_dialog(
+    image: np.ndarray,
+    boxes: list[OCRBox],
+    vision: ScreenVision,
+) -> bool:
+    """
+    判斷是否為『本次委託需要花費 N 石油』的純石油委託出發確認彈窗：
+    嚴格同時滿足：
+    1. 中央彈窗明確包含「本次委託需要花費」且包含「石油」
+    2. 不含任何鑽石/儲值/購買/擴充/付費關鍵字
+    3. 彈窗內容區（y: 200..460, x: 320..960）無洋紅色鑽石圖示
+    絕不放行任何真正的鑽石或付費視窗！
+    """
+    dialog_boxes = [b for b in boxes if 200 <= b.cx <= 1080 and 120 <= b.cy <= 620]
+    if vision.ocr.find_first(image, ("本次委託需要花費",), boxes=dialog_boxes) is None:
+        return False
+    if vision.ocr.find_first(image, ("石油",), boxes=dialog_boxes) is None:
+        return False
+    forbidden = (
+        "鑽石", "紅尖尖", "儲值", "購買鑽石", "擴充", "擴建",
+        "解鎖", "貿易許可證", "換裝禮盒", "優惠禮包", "購買",
+        "TWD", "NT$", "USD", "消耗鑽",
+    )
+    if vision.ocr.find_first(image, forbidden, boxes=dialog_boxes) is not None:
+        return False
+    if image.ndim >= 3 and image.shape[0] >= 480 and image.shape[1] >= 1000:
+        # 僅掃描彈窗內文區（避開 y<=240 標題列右上角的紅色方形 X 關閉鈕）
+        crop = image[265:460, 350:930]
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        gem_mask = cv2.inRange(hsv, np.array([158, 135, 135]), np.array([177, 255, 255]))
+        if int(cv2.countNonZero(gem_mask)) >= 45:
+            return False
+    return True
+
+
 def detect_dialog_gem_danger(
     image: np.ndarray,
     boxes: list[OCRBox],
@@ -106,6 +141,8 @@ def detect_dialog_gem_danger(
     即回傳攔截原因，禁止任何模組按下「確定 / 購買」。
     """
     if is_probability_info_popup(image, boxes, vision):
+        return None
+    if is_oil_commission_confirm_dialog(image, boxes, vision):
         return None
     dialog_boxes = [
         b for b in boxes

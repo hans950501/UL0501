@@ -22,6 +22,7 @@ from al_bot.game.navigator import (
     GameNavigator,
     detect_dialog_gem_danger,
     find_red_dialog_close_x,
+    is_oil_commission_confirm_dialog,
     is_probability_info_popup,
 )
 from al_bot.game.tasks.daily_hard import detect_campaign_chapter, is_hard_mode_screen, parse_stage_code
@@ -932,6 +933,39 @@ class TestCoreModules(unittest.TestCase):
         nav_r = GameNavigator(dev_r, vis_r, save_error_screenshots=False)  # type: ignore[arg-type]
         self.assertFalse(nav_r.return_to_main(max_steps=3))
         self.assertTrue(all((x, y) == (95, 50) for x, y, _ in dev_r.taps))
+
+    def test_oil_commission_confirm_exempt_only_without_gem_danger(self) -> None:
+        """實測高階委託會彈出『本次委託需要花費 1200 石油』，僅豁免純石油彈窗，含鑽石/花費仍一律攔截."""
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        vis = ScreenVision()
+        oil_boxes = [
+            OCRBox("本次委託需要花費", "本次委托需要花费", 0.99, 460, 340, 660, 375),
+            OCRBox("1200石油", "1200石油", 0.99, 680, 340, 790, 375),
+            OCRBox("取消", "取消", 0.99, 410, 490, 520, 540),
+            OCRBox("確定", "确定", 0.99, 710, 490, 820, 540),
+        ]
+        self.assertTrue(is_oil_commission_confirm_dialog(blank, oil_boxes, vis))
+        self.assertIsNone(detect_dialog_gem_danger(blank, oil_boxes, vis))
+
+        # 若同時含鑽石或購買字樣 -> 絕對不可豁免！
+        gem_oil_boxes = oil_boxes + [OCRBox("鑽石", "钻石", 0.99, 550, 380, 620, 410)]
+        self.assertFalse(is_oil_commission_confirm_dialog(blank, gem_oil_boxes, vis))
+        self.assertIsNotNone(detect_dialog_gem_danger(blank, gem_oil_boxes, vis))
+
+        # 普通『花費 500』（非委託石油） -> 仍然攔截！
+        generic_spend_boxes = [
+            OCRBox("是否花費 500", "是否花费 500", 0.99, 480, 340, 720, 375),
+            OCRBox("取消", "取消", 0.99, 410, 490, 520, 540),
+            OCRBox("確定", "确定", 0.99, 710, 490, 820, 540),
+        ]
+        self.assertFalse(is_oil_commission_confirm_dialog(blank, generic_spend_boxes, vis))
+        self.assertIsNotNone(detect_dialog_gem_danger(blank, generic_spend_boxes, vis))
+
+        # 含『本次委託需要花費 石油』但畫面出現洋紅鑽石圖示 -> 仍然攔截！
+        with_gem_icon = blank.copy()
+        with_gem_icon[300:340, 600:640] = (120, 20, 230)  # HSV 約 H=166 高飽和洋紅
+        self.assertFalse(is_oil_commission_confirm_dialog(with_gem_icon, oil_boxes, vis))
+        self.assertIsNotNone(detect_dialog_gem_danger(with_gem_icon, oil_boxes, vis))
 
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")
