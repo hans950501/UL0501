@@ -17,8 +17,9 @@ from al_bot.device.adb import ADBDevice
 from al_bot.device.ldplayer import LDPlayerController
 from al_bot.engine.runner import BotRunner
 from al_bot.engine.scheduler import DailyScheduler
-from al_bot.game.navigator import DockFullError, GameNavigator, detect_dialog_gem_danger
+from al_bot.game.navigator import DockFullError, GameNavigator, detect_dialog_gem_danger, is_probability_info_popup
 from al_bot.game.tasks.daily_hard import detect_campaign_chapter, is_hard_mode_screen, parse_stage_code
+from al_bot.game.tasks.daily_raids import inspect_daily_raid_card, is_daily_raid_carousel
 from al_bot.game.tasks.daily_routine import (
     BookCandidate,
     choose_tactical_book,
@@ -642,6 +643,48 @@ class TestCoreModules(unittest.TestCase):
         self.assertTrue(task._enter_main_campaign_hard(11))
         labels = [lbl for _, _, lbl in nav.device.taps]
         self.assertEqual(labels, ["進入主線關卡", "上一章(OCR)", "切換困難模式"])
+
+    def test_guild_probability_info_popup_not_treated_as_gem_spend(self) -> None:
+        """回歸測試：大艦隊補給包『少量鑽石0.20%』純機率說明視窗點紅X關閉，不可誤報為消費彈窗."""
+        dev = _FakeDevice()
+        vis = ScreenVision()
+        nav = GameNavigator(dev, vis, save_error_screenshots=False)  # type: ignore[arg-type]
+        blank = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        info_boxes = [
+            OCRBox("訊息", "讯息", 0.99, 360, 180, 420, 212),
+            OCRBox("指揮部派發的補給包，必定可獲得以下道具", "指挥部派发的补给包必定可获得以下道具", 0.99, 380, 235, 760, 265),
+            OCRBox("有機率額外獲得以下道具(所有機率單獨計算)", "有机率额外获得以下道具", 0.99, 380, 305, 760, 335),
+            OCRBox("少量鑽石0.20%", "少量钻石0.20%", 0.99, 380, 445, 510, 478),
+        ]
+        self.assertTrue(is_probability_info_popup(blank, info_boxes, vis))
+        self.assertIsNone(detect_dialog_gem_danger(blank, info_boxes, vis))
+        self.assertTrue(nav.handle_common_popups(blank, boxes=info_boxes))
+        self.assertEqual([(x, y) for x, y, _ in dev.taps], [(889, 194)])
+
+        # 若彈窗裡同時有『確定 / 購買 / 花費』，依然必須強制攔截！
+        fake_spend = info_boxes + [OCRBox("確定", "确定", 0.99, 750, 480, 850, 520)]
+        self.assertFalse(is_probability_info_popup(blank, fake_spend, vis))
+        self.assertIsNotNone(detect_dialog_gem_danger(blank, fake_spend, vis))
+
+    def test_daily_raid_card_status_detection(self) -> None:
+        """回歸測試：每日副本列表不可把別張卡的 0/3 當成本卡已打完，且能辨識『今日未開放』."""
+        boxes = [
+            OCRBox("DAILYRAID", "dailyraid", 0.99, 120, 5, 200, 25),
+            OCRBox("3/3", "3/3", 0.99, 215, 110, 255, 138),
+            OCRBox("商船護送", "商船护送", 0.99, 220, 360, 325, 392),
+            OCRBox("3/3", "3/3", 0.99, 420, 80, 460, 108),
+            OCRBox("今日未開放", "今日未开放", 0.99, 415, 275, 535, 305),
+            OCRBox("海域突進", "海域突进", 0.99, 425, 365, 545, 400),
+            OCRBox("0/3", "0/3", 0.99, 835, 140, 875, 168),
+            OCRBox("戰術研修", "战术研修", 0.99, 830, 350, 940, 378),
+        ]
+        self.assertTrue(is_daily_raid_carousel(boxes))
+        t_escort = next(b for b in boxes if b.text == "商船護送")
+        t_maritime = next(b for b in boxes if b.text == "海域突進")
+        t_tactical = next(b for b in boxes if b.text == "戰術研修")
+        self.assertEqual(inspect_daily_raid_card(boxes, t_escort, frame_size=(1024, 536)), "open")
+        self.assertEqual(inspect_daily_raid_card(boxes, t_maritime, frame_size=(1024, 536)), "locked")
+        self.assertEqual(inspect_daily_raid_card(boxes, t_tactical, frame_size=(1024, 536)), "done")
 
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")

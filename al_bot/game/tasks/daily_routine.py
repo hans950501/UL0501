@@ -868,7 +868,11 @@ class DailyRoutineTask(BaseTask):
             # 篩選後勤提交任務：排除黑名單，優先點白名單
             for _ in range(3):
                 img = self.nav.capture()
-                boxes = self.vision.ocr.scan(img, roi=(140, 140, 1220, 640))
+                full_boxes = self.vision.ocr.scan(img)
+                if self.nav.handle_common_popups(img, full_boxes):
+                    self.device.sleep(0.8)
+                    continue
+                boxes = [b for b in full_boxes if 140 <= b.cx <= 1220 and 140 <= b.cy <= 640]
                 submit_btns = self.vision.ocr.find_all(img, ("提交", "捐獻"), boxes=boxes)
                 if not submit_btns:
                     break

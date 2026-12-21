@@ -138,6 +138,8 @@ KW = {
 
     # 通用確認與關閉
     "confirm": ("確定", "確認", "好的", "是"),
+    # 純機率/獎勵說明視窗（不含確定/購買按鈕）
+    "info_probability_popup": ("有機率額外獲得", "必定可獲得以下道具", "所有機率單獨計算"),
     "cancel": ("取消", "放棄", "否"),
     "continue_tap": ("點擊繼續", "點擊空白", "獲得道具", "獲得獎勵", "點擊螢幕繼續"),
     "go_again": ("再次前往", "再次出擊", "繼續作戰"),
@@ -153,10 +155,10 @@ KW = {
     "raid_tactical_training": ("戰術研修",),
     "raid_escort_mission": ("商船護送",),
     "raid_maritime_attack": ("海域突進",),
-    "raid_fierce_assault": ("斬首行動",),
+    "raid_fierce_assault": ("斬首行動", "斬首行勤"),
     "raid_supply_line": ("破交作戰",),
     "quick_battle": ("快速作戰", "一鍵掃蕩", "掃蕩"),
-    "raid_remaining_zero": ("0/3", "0/2", "0/1", "今日次數已用完", "剩餘次數0"),
+    "raid_remaining_zero": ("0/4", "0/3", "0/2", "0/1", "今日次數已用完", "剩餘次數0"),
 
     # 每日例行
     "commission_tab": ("委託任務", "委託"),

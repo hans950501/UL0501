@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from al_bot.game.constants import KW, POS, ROI_REGIONS
 from al_bot.game.tasks.base import BaseTask, TaskResult
 from al_bot.logger import get_logger
+from al_bot.vision.text_norm import text_matches
 
 logger = get_logger("task.daily_raids")
 
@@ -17,6 +19,44 @@ RAID_CATALOG: list[tuple[str, str, tuple[str, ...]]] = [
     ("fierce_assault", "斬首行動", KW["raid_fierce_assault"]),
     ("supply_line_disruption", "破交作戰", KW["raid_supply_line"]),
 ]
+
+
+def is_daily_raid_carousel(boxes) -> bool:
+    """判斷目前是否停留在『每日 (DAILYRAID)』橫向副本選擇頁."""
+    raid_names = 0
+    for b in boxes:
+        if "DAILYRAID" in b.norm_text.upper() or "DAILYRAID" in b.text.upper().replace(" ", ""):
+            return True
+    for _, _, kws in RAID_CATALOG:
+        if any(text_matches(b.text, kws) for b in boxes):
+            raid_names += 1
+            if raid_names >= 2:
+                return True
+    return False
+
+
+def inspect_daily_raid_card(
+    boxes,
+    title_box,
+    *,
+    frame_size: tuple[int, int] = (1280, 720),
+) -> str:
+    """
+    判定單張每日副本卡片的狀態（避免把別張卡片的 0/3 或『今日未開放』混為一談）：
+    回傳 "locked"（今日未開放） | "done"（今日剩餘 0/N） | "open"（可進入）.
+    """
+    w, h = frame_size
+    half_w = int(w * 0.088)
+    card_boxes = [b for b in boxes if abs(b.cx - title_box.cx) <= half_w]
+    for b in card_boxes:
+        if int(h * 0.35) <= b.cy <= int(h * 0.70):
+            if text_matches(b.text, ("今日未開放", "未開放", "NOT OPEN", "FORBIDDEN", "FGRBIDDEN")):
+                return "locked"
+    for b in card_boxes:
+        if int(h * 0.08) <= b.cy <= int(h * 0.42):
+            if re.search(r"(?:^|\D)0\s*/\s*[1-9]", b.text):
+                return "done"
+    return "open"
 
 
 class DailyRaidsTask(BaseTask):
@@ -46,8 +86,14 @@ class DailyRaidsTask(BaseTask):
 
         for raid_key, raid_title, raid_kw in enabled_raids:
             logger.info("搜尋每日副本：%s", raid_title)
-            if not self._locate_and_open_raid(raid_title, raid_kw):
-                logger.info("本日未開放或未找到副本：%s，略過", raid_title)
+            status = self._locate_and_open_raid(raid_title, raid_kw)
+            if status != "entered":
+                reason = {
+                    "locked": "今日未開放",
+                    "done": "今日次數已用完 (0/N)",
+                    "not_found": "未在列表中找到",
+                }.get(status, status)
+                logger.info("略過每日副本【%s】：%s", raid_title, reason)
                 completed[raid_title] = 0
                 continue
 
@@ -59,7 +105,7 @@ class DailyRaidsTask(BaseTask):
             completed[raid_title] = clears
             total_clears += clears
 
-            # 返回每日挑戰列表
+            # 只有真的進入內頁才按返回，避免誤把我們從每日列表踢回出擊頁！
             self.device.tap(*POS["top_back"], label="返回每日挑戰列表")
             self.device.sleep(1.5)
 
@@ -94,19 +140,37 @@ class DailyRaidsTask(BaseTask):
             return False
         return True
 
-    def _locate_and_open_raid(self, title: str, keywords: tuple[str, ...]) -> bool:
-        """在每日挑戰橫向卡片清單中尋找指定副本，必要時左右滑動搜尋."""
+    def _locate_and_open_raid(self, title: str, keywords: tuple[str, ...]) -> str:
+        """
+        在每日挑戰橫向卡片清單中尋找指定副本並檢查該卡片本身狀態。
+        回傳："entered" | "locked" | "done" | "not_found".
+        """
         for attempt in range(4):
             img = self.nav.capture()
             boxes = self.vision.ocr.scan(img)
-            self.nav.handle_common_popups(img, boxes)
+            if self.nav.handle_common_popups(img, boxes):
+                self.device.sleep(0.9)
+                continue
 
             hit = self.vision.ocr.find_first(img, keywords, boxes=boxes)
             if hit is not None:
+                h, w = img.shape[:2]
+                state = inspect_daily_raid_card(boxes, hit, frame_size=(w, h))
+                if state in ("locked", "done"):
+                    return state
                 logger.info("找到每日副本【%s】(%d, %d)，點擊進入", title, hit.cx, hit.cy)
                 self.device.tap(hit.cx, hit.cy, label=f"進入{title}")
                 self.device.sleep(1.8)
-                return True
+                chk_img = self.nav.capture()
+                chk_boxes = self.vision.ocr.scan(chk_img)
+                if is_daily_raid_carousel(chk_boxes):
+                    logger.info("點擊【%s】後仍停留在每日列表，略過且不按返回", title)
+                    return "done"
+                return "entered"
+
+            if not is_daily_raid_carousel(boxes):
+                logger.warning("目前不在每日副本列表頁，停止滑動搜尋【%s】", title)
+                return "not_found"
 
             if attempt < 2:
                 # 向左滑動檢視右側卡片
@@ -115,7 +179,7 @@ class DailyRaidsTask(BaseTask):
                 # 滑回左側
                 self.device.swipe(320, 360, 980, 360, duration_ms=480)
             self.device.sleep(1.0)
-        return False
+        return "not_found"
 
     def _clear_current_raid(
         self,
@@ -133,6 +197,11 @@ class DailyRaidsTask(BaseTask):
                 self.device.sleep(1.0)
                 img = self.nav.capture()
                 boxes = self.vision.ocr.scan(img)
+
+            # 若誤回每日列表頁，立刻跳出避免讀到別張卡片的 0/3
+            if is_daily_raid_carousel(boxes):
+                logger.warning("副本【%s】偵測到已回到每日列表，結束內頁循環", title)
+                break
 
             # 檢查今日次數是否已耗盡
             if self.vision.ocr.find_first(img, KW["raid_remaining_zero"], boxes=boxes) is not None:
