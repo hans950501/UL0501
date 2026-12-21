@@ -48,7 +48,11 @@ from al_bot.game.tasks.dock_cleanup import (
 from al_bot.game.tasks.event_shop import should_buy_event_item
 from al_bot.game.tasks.meta_assist import MetaCandidate, parse_meta_level, pick_best_meta_candidate
 from al_bot.game.tasks.opsi import score_port_shop_item
-from al_bot.game.tasks.opsi_shop import classify_opsi_shop_item, score_opsi_shop_item
+from al_bot.game.tasks.opsi_shop import (
+    classify_opsi_shop_item,
+    is_opsi_item_sold_out,
+    score_opsi_shop_item,
+)
 from al_bot.game.tasks.pvp import PvpOpponent, choose_pvp_opponent
 from al_bot.game.tasks.research import ResearchCandidate, score_research_project
 from al_bot.vision.matcher import ScreenVision
@@ -1038,6 +1042,13 @@ class TestCoreModules(unittest.TestCase):
         self.assertEqual(resolve_dorm_food_slot("氧氣可樂", food_boxes, vis.ocr, blank), (438, 445))
         self.assertEqual(resolve_dorm_food_slot("魚雷天婦羅", food_boxes, vis.ocr, blank), (688, 445))
         self.assertEqual(resolve_dorm_food_slot("海軍咖哩", food_boxes, vis.ocr, blank), (813, 445))
+
+    def test_opsi_port_store_sold_out_and_truncated_names(self) -> None:
+        """實測藍港商店顯示『效能樣本-恢..』與『可兌換次數 6/6』（0/6 為已售罄）."""
+        self.assertTrue(is_opsi_item_sold_out("效能樣本-恢.. 可兌換次數 0/4"))
+        self.assertFalse(is_opsi_item_sold_out("效能樣本-恢.. 可兌換次數 4/4"))
+        self.assertEqual(classify_opsi_shop_item("效能樣本-攻.. 可兌換次數 4/4"), "tuning_sample")
+        self.assertIsNone(classify_opsi_shop_item("效能樣本-攻.. 可兌換次數 0/4"))
 
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")

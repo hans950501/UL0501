@@ -202,6 +202,19 @@ class OperationSirenTask(BaseTask):
             if self._handle_opsi_popups(img, boxes):
                 self.device.sleep(0.9)
                 continue
+            # 誤觸『需要暫時離開大型作戰嗎？』時必須按取消，避免中途跳出大世界
+            if self.vision.ocr.find_first(img, ("需要暫時離開大型作戰", "暫時離開大型作戰"), boxes=boxes) is not None:
+                cancel = self.vision.ocr.find_first(img, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"], boxes=boxes)
+                if cancel:
+                    self.device.tap(cancel.cx, cancel.cy, label="取消離開大型作戰")
+                    self.device.sleep(1.0)
+                    continue
+            # 若位於 G.M. 系統，點左上「退出G.M.系統」回地圖/總覽
+            gm_exit = self.vision.ocr.find_first(img, ("退出G.M.系統", "退出GM系統"), boxes=boxes)
+            if gm_exit is not None:
+                self.device.tap(gm_exit.cx, gm_exit.cy, label="退出G.M.系統")
+                self.device.sleep(1.2)
+                continue
             # 優先點擊明確的「退出港口 / 返回 / X」按鈕，避免誤點最左上角離開大世界
             close_x = [
                 b for b in boxes

@@ -6,11 +6,13 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
 from al_bot.config import DEFAULT_OPSI_SHOP_ORDER, OPSI_SHOP_RECOMMENDED_ENABLED
 from al_bot.game.constants import KW, POS, ROI_REGIONS
+from al_bot.game.navigator import detect_dialog_gem_danger
 from al_bot.game.tasks.base import BaseTask, TaskResult
 from al_bot.logger import get_logger
 from al_bot.vision.text_norm import text_matches
@@ -19,6 +21,15 @@ logger = get_logger("task.opsi_shop")
 
 # 大世界四大藍色港口名稱與作戰總覽上的區域關鍵字
 FOUR_BLUE_PORTS: list[str] = ["紐約港", "利物浦", "直布羅陀", "聖彼得堡"]
+
+# 港口商店（PORT STORE）左側四港切換分頁實測座標（1280x720）
+PORT_STORE_TABS: list[tuple[str, str, tuple[int, int]]] = [
+    ("紐約港", "紐約", (158, 305)),
+    ("利物浦", "利物浦", (158, 389)),
+    ("直布羅陀", "直布羅陀", (160, 472)),
+    ("聖彼得堡", "聖彼得堡", (158, 556)),
+]
+OPSI_PORT_SUPPLY_BTN = (915, 660)
 
 # 各商品 ID 對應繁中服 OCR 精準匹配規則（群組內為 AND，tuple 內為 OR）
 OPSI_SHOP_PATTERNS: dict[str, tuple[tuple[str, ...], ...]] = {
@@ -50,7 +61,7 @@ OPSI_SHOP_PATTERNS: dict[str, tuple[tuple[str, ...], ...]] = {
     "abyssal_logger": (("深淵",),),
     "obscure_logger": (("隱秘", "座標記錄儀", "記錄儀"),),
     "ap_box": (("行動力", "EN", "作戰補給箱"),),
-    "tuning_sample": (("適性", "樣本", "資訊記錄儀", "信息記錄儀"),),
+    "tuning_sample": (("適性", "樣本", "效能樣本", "資訊記錄儀", "信息記錄儀"),),
     "ssr_cat_box": (("指揮喵", "喵箱"),),
     "meta_crystal": (("META", "結晶", "餘燼", "信標"),),
     "repair_kit": (("維修箱", "修理箱"),),
@@ -58,9 +69,18 @@ OPSI_SHOP_PATTERNS: dict[str, tuple[tuple[str, ...], ...]] = {
 }
 
 
+def is_opsi_item_sold_out(item_text: str) -> bool:
+    """判定藍港商店商品是否已售罄（含『已售罄』與『可兌換次數 0/N』）."""
+    if not item_text:
+        return True
+    if text_matches(item_text, ("已售罄", "售罄", "售完", "已購買", "鑽石", "儲值")):
+        return True
+    return re.search(r"(?:^|\D)0\s*/\s*[1-9]", item_text) is not None
+
+
 def classify_opsi_shop_item(item_text: str) -> str | None:
     """將港口商店卡片文字對應至標準掃貨項目 ID."""
-    if not item_text or text_matches(item_text, ("已售罄", "售罄", "售完", "已購買", "鑽石", "儲值")):
+    if is_opsi_item_sold_out(item_text):
         return None
     # 依精準度高到低依序判斷（先彩設計圖 / 細分 T4 部位，再一般設計圖 / 研發材料）
     ordered_ids = [
@@ -95,7 +115,7 @@ def score_opsi_shop_item(item_text: str, shop_cfg: dict[str, Any]) -> tuple[int,
     依玩家自訂（或系統推薦）的掃貨清單計算商品分數。
     回傳 (score, matched_id_or_custom)：score > 0 代表應該購買，分數越高越優先！
     """
-    if not item_text or text_matches(item_text, ("已售罄", "售罄", "售完", "已購買", "鑽石", "儲值")):
+    if is_opsi_item_sold_out(item_text):
         return 0, ""
 
     # 1. 玩家額外手填的自訂關鍵字最優先
@@ -298,7 +318,9 @@ class OpsiShopTask(BaseTask):
         self.device.sleep(1.8)
 
         shop_btn = self.nav.find_and_tap(
-            keywords=KW["opsi_port_shop"],
+            keywords=("補給商店", "補給", "SUPPLY", "商店"),
+            roi=(760, 580, 1080, 715),
+            fallback_pos=OPSI_PORT_SUPPLY_BTN,
             timeout=4.0,
             label=f"開啟{port_name}補給商店",
         )
@@ -308,11 +330,40 @@ class OpsiShopTask(BaseTask):
             return 0
         self.device.sleep(1.6)
 
+        # 實測：進入任一藍港的 PORT STORE 後，左側分頁可直接切換四大港口（免重複航行）
+        chk_img = self.nav.capture()
+        chk_boxes = self.vision.ocr.scan(chk_img)
+        in_port_store = self.vision.ocr.find_first(
+            chk_img, ("PORT STORE", "特別兌換憑證", "可兌換次數", "批量購買"), boxes=chk_boxes
+        ) is not None
+        bought = 0
+        if in_port_store and bool(shop_cfg.get("visit_all_four_ports", True)):
+            for full_name, tab_kw, fallback_xy in PORT_STORE_TABS:
+                tab_hit = self.vision.ocr.find_first(
+                    self.nav.capture(), (tab_kw,), roi=(20, 240, 260, 610)
+                )
+                tx, ty = (tab_hit.cx, tab_hit.cy) if tab_hit is not None else fallback_xy
+                self.device.tap(tx, ty, label=f"切換PORT STORE-{full_name}")
+                self.device.sleep(0.9)
+                bought += self._buy_items_in_open_port_store(full_name, shop_cfg, max_purchases)
+        else:
+            bought += self._buy_items_in_open_port_store(port_name, shop_cfg, max_purchases)
+
+        self._ensure_opsi_hud()
+        logger.info("【%s】掃貨結束，共購買 %d 項", port_name, bought)
+        return bought
+
+    def _buy_items_in_open_port_store(
+        self,
+        port_name: str,
+        shop_cfg: dict[str, Any],
+        max_purchases: int,
+    ) -> int:
         bought = 0
         skipped_positions: set[tuple[int, int]] = set()
         for _ in range(max_purchases):
             img = self.nav.capture()
-            boxes = self.vision.ocr.scan(img, roi=(100, 100, 1240, 660))
+            boxes = self.vision.ocr.scan(img, roi=(280, 140, 1180, 680))
             if self.nav.handle_common_popups(img, boxes):
                 self.device.sleep(0.8)
                 continue
@@ -322,9 +373,9 @@ class OpsiShopTask(BaseTask):
                 pos_key = (b.cx // 40, b.cy // 40)
                 if pos_key in skipped_positions:
                     continue
-                # 結合該商品周邊文字一起評分（同時涵蓋品名與已售罄字樣）
+                # 結合該商品周邊文字（品名 + 下方價格 + 可兌換次數 X/Y）一起評分
                 nearby = " ".join(
-                    x.text for x in boxes if abs(x.cx - b.cx) <= 105 and abs(x.cy - b.cy) <= 85
+                    x.text for x in boxes if abs(x.cx - b.cx) <= 80 and -20 <= (x.cy - b.cy) <= 95
                 )
                 sc, matched_id = score_opsi_shop_item(nearby, shop_cfg)
                 if sc > 0 and score_opsi_shop_item(b.text, shop_cfg)[0] > 0:
@@ -342,7 +393,20 @@ class OpsiShopTask(BaseTask):
             self.device.sleep(1.1)
 
             dlg = self.nav.capture()
-            dlg_boxes = self.vision.ocr.scan(dlg, roi=ROI_REGIONS["center_dialog"])
+            dlg_full = self.vision.ocr.scan(dlg)
+            danger = detect_dialog_gem_danger(dlg, dlg_full, self.vision)
+            if danger is not None:
+                logger.warning("大世界掃貨彈窗觸發零鑽石防護（%s），立即取消！", danger)
+                skipped_positions.add((best_box.cx // 40, best_box.cy // 40))
+                cancel = self.vision.ocr.find_first(dlg, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"], boxes=dlg_full)
+                if cancel:
+                    self.device.tap(cancel.cx, cancel.cy, label="取消危險購買")
+                else:
+                    self.device.tap(*POS["safe_blank"], label="關閉危險購買")
+                self.device.sleep(0.8)
+                continue
+
+            dlg_boxes = [b for b in dlg_full if 240 <= b.cx <= 1040 and 140 <= b.cy <= 600]
             # 若代幣不足或出現鑽石提示，安全取消並將該格標記略過避免死循環
             if self.vision.ocr.find_first(dlg, ("不足", "鑽石", "儲值", "無法購買"), boxes=dlg_boxes):
                 logger.info("代幣不足或非大世界代幣商品，略過：%s", best_box.text)
@@ -366,7 +430,4 @@ class OpsiShopTask(BaseTask):
                 skipped_positions.add((best_box.cx // 40, best_box.cy // 40))
                 self.device.tap(*POS["safe_blank"], label="關閉商品視窗")
                 self.device.sleep(0.7)
-
-        self._ensure_opsi_hud()
-        logger.info("【%s】掃貨結束，共購買 %d 項", port_name, bought)
         return bought

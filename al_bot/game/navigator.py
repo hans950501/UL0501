@@ -548,13 +548,21 @@ class GameNavigator:
                 self.device.sleep(1.0)
                 continue
 
-            # 若有「確定」退出彈窗（例如離開大世界或確認返回）
+            # 若有「確定」退出彈窗（例如離開大世界「需要暫時離開大型作戰嗎？」），須經零鑽石防護檢查
             confirm = self.vision.ocr.find_first(
-                img, KW["confirm"], roi=ROI_REGIONS["dialog_buttons"], boxes=None
+                img, KW["confirm"], roi=ROI_REGIONS["dialog_buttons"], boxes=boxes
             )
             if confirm and self.vision.ocr.find_first(img, ("離開", "返回", "退出"), boxes=boxes):
-                self.device.tap(confirm.cx, confirm.cy, label="確認返回")
-                self.device.sleep(1.5)
+                if detect_dialog_gem_danger(img, boxes, self.vision) is None:
+                    self.device.tap(confirm.cx, confirm.cy, label="確認返回")
+                    self.device.sleep(1.5)
+                    continue
+
+            # 若卡在大世界 G.M. 系統，先點左上「退出G.M.系統」回作戰總覽
+            gm_exit = self.vision.ocr.find_first(img, ("退出G.M.系統", "退出GM系統"), boxes=boxes)
+            if gm_exit is not None:
+                self.device.tap(gm_exit.cx, gm_exit.cy, label="退出G.M.系統")
+                self.device.sleep(1.2)
                 continue
 
             # 若目前正在戰鬥畫面中，嚴禁點擊 (1234, 34)（那是暫停 ||）或 (58, 48)（停止自律）！
