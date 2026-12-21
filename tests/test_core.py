@@ -1050,6 +1050,21 @@ class TestCoreModules(unittest.TestCase):
         self.assertEqual(classify_opsi_shop_item("效能樣本-攻.. 可兌換次數 4/4"), "tuning_sample")
         self.assertIsNone(classify_opsi_shop_item("效能樣本-攻.. 可兌換次數 0/4"))
 
+    def test_retire_confirm_dialog_checks_bulin_names_directly(self) -> None:
+        """實測退役確認彈窗直接顯示艦船名稱卡片（如『泛用型布里』），須依 keep_bulin_* 煞車."""
+        self.assertTrue(
+            should_abort_retire_confirm_dialog("哥倫比亞 泛用型布里 泛用型布里", {"keep_bulin_sr": True})
+        )
+        self.assertFalse(
+            should_abort_retire_confirm_dialog("哥倫比亞 泛用型布里 泛用型布里", {"keep_bulin_sr": False})
+        )
+        self.assertTrue(
+            should_abort_retire_confirm_dialog("試作型布里MKII", {"keep_bulin_ssr": True, "keep_bulin_sr": False})
+        )
+        self.assertTrue(
+            should_abort_retire_confirm_dialog("特裝型布里MKIII", {"keep_bulin_ur": True, "keep_bulin_sr": False})
+        )
+
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")
         dev = ADBDevice(ld, instance_index=0)

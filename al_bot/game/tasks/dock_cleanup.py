@@ -20,11 +20,13 @@ from al_bot.vision.text_norm import text_matches
 
 logger = get_logger("task.dock_cleanup")
 
-# 船塢/退役畫面實測標準 7 欄 × 2 列艦船卡片格位中心與區塊（1280x720 邏輯座標）
-DOCK_GRID_COLS = [162, 326, 491, 655, 820, 984, 1149]
-DOCK_GRID_ROWS = [180, 430]
-CARD_HALF_W = 78
-CARD_HALF_H = 110
+# 退役介面實測標準 7 欄 × 2 列艦船卡片格位中心與區塊（1280x720 邏輯座標，20261221_1022 實機影片校準）
+DOCK_GRID_COLS = [160, 320, 482, 642, 801, 962, 1122]
+DOCK_GRID_ROWS = [198, 448]
+CARD_HALF_W = 74
+CARD_HALF_H = 100
+RETIRE_DIALOG_ROI = (160, 75, 1100, 690)
+RETIRE_DIALOG_BUTTONS_ROI = (660, 595, 1085, 700)
 
 
 @dataclass(frozen=True)
@@ -118,8 +120,20 @@ def should_retire_ship(ship: DockShipInfo, keep_rules: dict[str, Any]) -> tuple[
 def should_abort_retire_confirm_dialog(dialog_text: str, keep_rules: dict[str, Any]) -> bool:
     """
     二次確認防呆緊急煞車：
-    若退役確認彈窗跳出高稀有度/突破艦警告，且玩家開啟對應保護，立刻中止取消！
+    實機退役確認彈窗直接顯示艦船名稱卡片（如『泛用型布里』）而非僅顯示文字警告；
+    若彈窗出現受保護的布里/META/自訂名稱/高稀有度/突破或鎖定警告，立刻中止取消！
     """
+    if keep_rules.get("keep_bulin_ur", True) and text_matches(dialog_text, ("特裝型布里", "MKIII", "MK3", "彩布里")):
+        return True
+    if keep_rules.get("keep_bulin_ssr", True) and text_matches(dialog_text, ("試作型布里", "MKII", "MK2", "金布里")):
+        return True
+    if keep_rules.get("keep_bulin_sr", True) and text_matches(dialog_text, ("泛用型布里", "紫布里")):
+        return True
+    if keep_rules.get("keep_meta", True) and text_matches(dialog_text, ("META",)):
+        return True
+    custom_kws = [str(k).strip() for k in (keep_rules.get("keep_keywords") or []) if str(k).strip()]
+    if custom_kws and text_matches(dialog_text, custom_kws):
+        return True
     if keep_rules.get("keep_rarity_ur", True) and text_matches(dialog_text, ("海上傳奇", "決戰方案", "UR")):
         return True
     if keep_rules.get("keep_rarity_ssr", True) and text_matches(dialog_text, ("超稀有", "SSR")):
@@ -392,6 +406,9 @@ class DockCleanupTask(BaseTask):
                 self.device.sleep(0.9)
                 continue
 
+            # 實測：遊戲內建「一鍵退役」不會自動選取布里，因此一律採逐格手動選取：
+            # - 開啟布里保護時安全跳過
+            # - 關閉對應布里保護時可正確手動勾選退役
             selected = 0
             for cy in DOCK_GRID_ROWS:
                 for cx in DOCK_GRID_COLS:
@@ -405,6 +422,9 @@ class DockCleanupTask(BaseTask):
                         continue
 
                     card_text = " ".join(b.text for b in card_boxes)
+                    if text_matches(card_text, ("已選中",)):
+                        selected += 1
+                        continue
                     lv = extract_level_from_text(card_text)
                     rarity = classify_dock_card_rarity(self.vision, img, x1, y1, x2, y1 + 48)
                     is_locked = self._detect_card_locked(img, x1, y1, x2, y2)
@@ -422,7 +442,7 @@ class DockCleanupTask(BaseTask):
                         logger.debug("保留艦船（%s）：%s", reason, card_text[:24])
                         continue
 
-                    logger.info("勾選退役（品質=%s，等級=%s）：%s", rarity, lv, card_text[:24])
+                    logger.info("手動勾選退役（品質=%s，等級=%s）：%s", rarity, lv, card_text[:24])
                     self.device.tap(cx, cy, label="勾選安全退役艦船")
                     self.device.sleep(0.35)
                     selected += 1
@@ -431,10 +451,10 @@ class DockCleanupTask(BaseTask):
                 logger.info("目前頁面已無符合安全退役條件的艦船，退役階段結束")
                 break
 
-            # 點擊右下「確定 / 退役」
+            # 點擊右下「確定」(1130, 672)，避開「一鍵退役」(724, 673) 與「取消」(919, 673)
             go_retire = self.nav.find_and_tap(
                 keywords=KW["retire_confirm"],
-                roi=(850, 560, 1270, 715),
+                roi=(1020, 620, 1255, 715),
                 timeout=3.5,
                 label=f"提交第{batch_idx + 1}批退役",
             )
@@ -494,15 +514,32 @@ class DockCleanupTask(BaseTask):
         return False
 
     def _confirm_retire_with_safety_brake(self, keep_rules: dict[str, Any]) -> bool:
-        """處理退役確認視窗與獲得物資視窗，偵測到違規高稀有警告時立刻緊急取消."""
+        """處理退役確認視窗與獲得物資視窗（實測按鈕位於 y=648），偵測到違規受保護艦船或鑽石警示時立刻取消."""
         for _ in range(4):
             img = self.nav.capture()
-            boxes = self.vision.ocr.scan(img, roi=ROI_REGIONS["center_dialog"])
+            full_boxes = self.vision.ocr.scan(img)
+            danger = detect_dialog_gem_danger(img, full_boxes, self.vision)
+            if danger is not None:
+                logger.error("退役確認彈窗觸發零鑽石防護（%s），立即取消！", danger)
+                cancel = self.vision.ocr.find_first(
+                    img, KW["cancel"], roi=RETIRE_DIALOG_BUTTONS_ROI, boxes=full_boxes
+                )
+                if cancel:
+                    self.device.tap(cancel.cx, cancel.cy, label="取消危險退役彈窗")
+                else:
+                    self.device.tap(*POS["safe_blank"], label="取消退役")
+                self.device.sleep(1.0)
+                return False
+
+            dx1, dy1, dx2, dy2 = RETIRE_DIALOG_ROI
+            boxes = [b for b in full_boxes if dx1 <= b.cx <= dx2 and dy1 <= b.cy <= dy2]
             dialog_text = " ".join(b.text for b in boxes)
 
             if should_abort_retire_confirm_dialog(dialog_text, keep_rules):
                 logger.error("退役彈窗出現受保護艦船警告（%s），立即按取消煞車！", dialog_text[:50])
-                cancel = self.vision.ocr.find_first(img, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"])
+                cancel = self.vision.ocr.find_first(
+                    img, KW["cancel"], roi=RETIRE_DIALOG_BUTTONS_ROI, boxes=full_boxes
+                )
                 if cancel:
                     self.device.tap(cancel.cx, cancel.cy, label="緊急取消退役")
                 else:
@@ -510,13 +547,15 @@ class DockCleanupTask(BaseTask):
                 self.device.sleep(1.0)
                 return False
 
-            conf = self.vision.ocr.find_first(img, KW["confirm"], roi=ROI_REGIONS["dialog_buttons"])
+            conf = self.vision.ocr.find_first(
+                img, KW["confirm"], roi=RETIRE_DIALOG_BUTTONS_ROI, boxes=full_boxes
+            )
             if conf is not None:
                 self.device.tap(conf.cx, conf.cy, label="確認安全退役")
                 self.device.sleep(1.2)
                 continue
 
-            if self.nav.handle_common_popups(img, boxes):
+            if self.nav.handle_common_popups(img, full_boxes):
                 self.device.sleep(0.9)
                 continue
             break
