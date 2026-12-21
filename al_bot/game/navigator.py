@@ -40,6 +40,26 @@ GEM_DANGER_KEYWORDS: tuple[str, ...] = (
 )
 
 
+def is_probability_info_popup(
+    image: np.ndarray,
+    boxes: list[OCRBox],
+    vision: ScreenVision,
+) -> bool:
+    """
+    判斷是否為純『獎勵掉落機率說明』資訊彈窗（例如大艦隊補給包說明寫『少量鑽石0.20%』）：
+    僅在明確含機率說明文字，且沒有任何確定/確認/購買/兌換/花費/消耗/擴充/儲值按鈕或關鍵字時才回傳 True，
+    絕不放行任何真正的消費確認視窗！
+    """
+    dialog_boxes = [b for b in boxes if 200 <= b.cx <= 1080 and 120 <= b.cy <= 620]
+    if vision.ocr.find_first(image, KW["info_probability_popup"], boxes=dialog_boxes) is None:
+        return False
+    spend_or_confirm = (
+        "確定", "確認", "購買", "兌換", "取消",
+        "花費", "消耗", "擴充", "擴建", "儲值", "TWD", "NT$", "USD",
+    )
+    return vision.ocr.find_first(image, spend_or_confirm, boxes=dialog_boxes) is None
+
+
 def detect_dialog_gem_danger(
     image: np.ndarray,
     boxes: list[OCRBox],
@@ -50,6 +70,8 @@ def detect_dialog_gem_danger(
     只要中央彈窗區域出現鑽石/儲值/擴建關鍵字，或在彈窗內容區偵測到洋紅色鑽石圖示，
     即回傳攔截原因，禁止任何模組按下「確定 / 購買」。
     """
+    if is_probability_info_popup(image, boxes, vision):
+        return None
     dialog_boxes = [
         b for b in boxes
         if 200 <= b.cx <= 1080 and 120 <= b.cy <= 620
@@ -219,11 +241,31 @@ class GameNavigator:
             if cancel is not None:
                 self.device.tap(cancel.cx, cancel.cy, label="零鑽石防護-取消")
             else:
-                self.device.tap(*POS["safe_blank"], label="零鑽石防護-關閉")
+                x_btn = next(
+                    (b for b in scanned if b.norm_text in ("x", "×", "✕") and 760 <= b.cx <= 980 and 120 <= b.cy <= 280),
+                    None,
+                )
+                if x_btn is not None:
+                    self.device.tap(x_btn.cx, x_btn.cy, label="零鑽石防護-關閉X")
+                else:
+                    self.device.tap(*POS["safe_blank"], label="零鑽石防護-關閉")
             # 若此鑽石彈窗本身是「船塢已滿/擴充船塢」，先安全取消後再拋出 DockFullError 讓引擎自動整理船塢
             dialog_boxes = [b for b in scanned if 200 <= b.cx <= 1080 and 120 <= b.cy <= 620]
             if self.stop_on_dock_full and self.vision.ocr.find_first(image, KW["dock_full"], boxes=dialog_boxes) is not None:
                 raise DockFullError("偵測到船塢已滿（已安全取消擴充鑽石彈窗），交由船塢整理流程處理。")
+            return True
+
+        # 0b. 純掉落機率說明視窗（例如大艦隊補給包『少量鑽石0.20%』，無確定/購買按鈕）-> 點右上紅 X 關閉
+        if is_probability_info_popup(image, scanned, self.vision):
+            logger.info("關閉獎勵掉落機率說明視窗（非消費彈窗）")
+            x_btn = next(
+                (b for b in scanned if b.norm_text in ("x", "×", "✕") and 760 <= b.cx <= 980 and 120 <= b.cy <= 280),
+                None,
+            )
+            if x_btn is not None:
+                self.device.tap(x_btn.cx, x_btn.cy, label="關閉機率說明X")
+            else:
+                self.device.tap(889, 194, label="關閉機率說明紅X")
             return True
 
         # 1. 船塢已滿保護
