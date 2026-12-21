@@ -319,6 +319,11 @@ class DailyRoutineTask(BaseTask):
         steps_done: dict[str, str] = {}
         actions = 0
 
+        if cfg.get("academy_collect", True):
+            res = self._run_academy_collect()
+            steps_done["學院資源領取"] = res
+            actions += 1
+
         if cfg.get("commission", True):
             res = self._run_commission(cfg.get("commission_rules", {}))
             steps_done["委託收發"] = res
@@ -362,6 +367,51 @@ class DailyRoutineTask(BaseTask):
             actions=actions,
             details=steps_done,
         )
+
+    # ------------------------------------------------------------------
+    # 0. 母港快捷抽屜自動領取：海軍食堂（石油）/ 合作社（物資）/ 大講堂（經驗書）
+    # ------------------------------------------------------------------
+    def _run_academy_collect(self) -> str:
+        logger.info("【每日例行】展開母港左側快捷抽屜，自動領取海軍食堂 / 合作社 / 大講堂...")
+        if not self.nav.return_to_main():
+            return "未回到母港"
+
+        self.device.tap(*POS["main_shortcut_tab"], label="展開左側快捷抽屜")
+        self.device.sleep(1.0)
+        img = self.nav.capture()
+        boxes = self.vision.ocr.scan(img)
+        if self.vision.ocr.find_first(img, KW["shortcut_academy_items"], boxes=boxes) is None:
+            logger.warning("左側快捷抽屜未偵測到海軍食堂/合作社/大講堂，安全中止")
+            self.device.tap(*POS["shortcut_dismiss"], label="關閉快捷抽屜")
+            return "未開啟快捷抽屜"
+
+        targets = [
+            ("海軍食堂", ("海軍食堂", "CANTEEN"), POS["shortcut_canteen"], 20),
+            ("合作社", ("合作社", "P.X."), POS["shortcut_merchant"], 34),
+            ("大講堂", ("大講堂", "LECTURE HALL"), POS["shortcut_lecture"], 33),
+        ]
+        claimed: list[str] = []
+        for label, kws, fallback_xy, x_offset in targets:
+            cur_img = self.nav.capture()
+            cur_boxes = self.vision.ocr.scan(cur_img)
+            hit = self.vision.ocr.find_first(cur_img, kws, roi=(20, 120, 560, 240), boxes=cur_boxes)
+            if hit is not None:
+                tx = max(40, hit.cx - x_offset)
+                ty = max(95, hit.cy - 46)
+            else:
+                tx, ty = fallback_xy
+            self.device.tap(tx, ty, label=f"領取{label}")
+            self.device.sleep(0.85)
+            # 若觸發彈窗（如資源上限或獲得提示），經安全處理；不會點購買/鑽石
+            post_img = self.nav.capture()
+            post_boxes = self.vision.ocr.scan(post_img)
+            if self.nav.handle_common_popups(post_img, post_boxes):
+                self.device.sleep(0.7)
+            claimed.append(label)
+
+        self.device.tap(*POS["shortcut_dismiss"], label="關閉快捷抽屜")
+        self.device.sleep(0.7)
+        return "、".join(claimed) if claimed else "無可領取項目"
 
     # ------------------------------------------------------------------
     # 1. 軍事委託收發（高階科研必刷 + 125等自動換人 + 家具幣12+優先 + 石油優先）

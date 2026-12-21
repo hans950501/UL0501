@@ -507,6 +507,9 @@
             <input type="checkbox" id="cfg_missions" style="width:17px;height:17px;accent-color:var(--accent);"> 同時執行：任務一鍵領獎
           </label>
           <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer;">
+            <input type="checkbox" id="cfg_academy_collect" style="width:17px;height:17px;accent-color:var(--accent);"> 同時執行：海軍食堂 / 合作社 / 大講堂領取
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;cursor:pointer;">
             <input type="checkbox" id="cfg_mail" style="width:17px;height:17px;accent-color:var(--accent);"> 同時執行：郵件紅點領取
           </label>
         </div>
@@ -1133,6 +1136,7 @@ async function loadConfig() {
   const gr = c.daily_routine.guild_rules || {};
   document.getElementById('cfg_guild').checked = !!c.daily_routine.guild;
   document.getElementById('cfg_missions').checked = !!c.daily_routine.missions;
+  document.getElementById('cfg_academy_collect').checked = c.daily_routine.academy_collect !== false;
   document.getElementById('cfg_mail').checked = !!c.daily_routine.mail;
   guildBlacklist = new Set((gr.submit_blacklist || []).filter(x => guildAllItems.includes(x)));
   guildWhitelist = (gr.submit_priority || []).filter(x => guildAllItems.includes(x) && !guildBlacklist.has(x));
@@ -1282,6 +1286,7 @@ async function saveConfig() {
         submit_blacklist: [...guildBlacklist],
       },
       missions: document.getElementById('cfg_missions').checked,
+      academy_collect: document.getElementById('cfg_academy_collect').checked,
       mail: document.getElementById('cfg_mail').checked,
     },
     research: {

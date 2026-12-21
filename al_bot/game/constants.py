@@ -31,6 +31,10 @@ POS = {
     "main_build": (1064, 677),      # 底部建造（內含退役頁籤）
     "main_guild": (1212, 677),      # 底部大艦隊
     "main_shortcut_tab": (22, 224), # 左側快捷通知抽屜（> 圖示）
+    "shortcut_canteen": (115, 155), # 快捷抽屜「海軍食堂」（石油）
+    "shortcut_merchant": (285, 155),# 快捷抽屜「合作社」（物資）
+    "shortcut_lecture": (455, 155), # 快捷抽屜「大講堂」（艦艇演習數據/經驗書）
+    "shortcut_dismiss": (920, 360), # 快捷抽屜右側安全關閉區（避開 x=600 的巡遊/META）
 
     # 船塢篩選與建造退役實測座標
     "dock_filter_btn": (1127, 30),  # 船塢右上「篩選」按鈕
@@ -183,6 +187,7 @@ KW = {
     "commission_oil": ("石油", "燃料", "OIL"),
 
     "living_area": ("生活區",),
+    "shortcut_academy_items": ("海軍食堂", "合作社", "大講堂", "CANTEEN", "LECTURE HALL"),
     # 注意：不可放「指揮喵」— 學院地圖左側建築也叫「指揮喵」，會誤判為生活區彈窗而卡死！
     "living_overlay_markers": ("養成計劃", "宿舍計劃", "島嶼計劃"),
     "academy_page_markers": ("ACADEMY", "戰術學院", "大講堂", "海軍食堂", "合作社", "收藏室", "遊戲屋"),
