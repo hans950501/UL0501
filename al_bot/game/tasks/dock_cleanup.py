@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from al_bot.game.constants import KW, POS, ROI_REGIONS
+from al_bot.game.navigator import detect_dialog_gem_danger
 from al_bot.game.tasks.base import BaseTask, TaskResult
 from al_bot.game.tasks.daily_routine import extract_level_from_text
 from al_bot.logger import get_logger
@@ -230,22 +231,22 @@ class DockCleanupTask(BaseTask):
                     logger.info("第 %d 艘艦船已達強化上限，準備自動換下一艘繼續強化！", ship_slot_idx + 1)
                     break
 
-                # 點擊「一鍵填入」（自動優先填入白色普通艦船素材）
+                # 點擊「推薦 (ADVICE)」（自動優先填入白色普通艦船素材，實測 986, 631）
                 fill_btn = self.vision.find_button(
                     img,
                     template_name="btn_dock_enhance_fill",
                     keywords=KW["dock_enhance_fill"],
-                    roi=(620, 460, 1265, 715),
+                    roi=(860, 560, 1080, 710),
                     ocr_boxes=boxes,
                 )
                 if fill_btn is None:
-                    logger.info("未找到『一鍵填入』按鈕，可能已達強化上限，切換下一艘")
+                    logger.info("未找到『推薦』按鈕，可能已達強化上限，切換下一艘")
                     break
 
-                self.device.tap(fill_btn.cx, fill_btn.cy, label="強化一鍵填入")
+                self.device.tap(fill_btn.cx, fill_btn.cy, label="強化推薦填入")
                 self.device.sleep(1.0)
 
-                # 檢查點擊一鍵填入後的回饋（是否完全沒有素材，或這艘船已滿上限）
+                # 檢查點擊推薦後的回饋（是否完全沒有素材，或這艘船已滿上限）
                 chk_img = self.nav.capture()
                 chk_boxes = self.vision.ocr.scan(chk_img)
                 if self.vision.ocr.find_first(chk_img, KW["dock_no_material"], boxes=chk_boxes) is not None:
@@ -256,10 +257,10 @@ class DockCleanupTask(BaseTask):
                     logger.info("第 %d 艘艦船屬性已滿上限，自動切換下一艘強化！", ship_slot_idx + 1)
                     break
 
-                # 點擊右下「強化」按鈕執行強化
+                # 點擊右下「強化 (ENHANCE)」按鈕執行強化（實測 1148, 631）
                 do_enh = self.nav.find_and_tap(
                     keywords=KW["dock_enhance_confirm"],
-                    roi=(720, 520, 1265, 715),
+                    roi=(1050, 550, 1265, 710),
                     timeout=3.0,
                     label="執行艦船強化",
                 )
@@ -267,18 +268,33 @@ class DockCleanupTask(BaseTask):
                     break
                 self.device.sleep(1.1)
 
-                # 若跳出強化二次確認（例如含較高稀有度素材時先安全檢查再決定）
+                # 若跳出強化二次確認（例如含較高稀有度素材或鑽石警示時立即取消）
                 dlg = self.nav.capture()
-                dlg_boxes = self.vision.ocr.scan(dlg, roi=ROI_REGIONS["center_dialog"])
+                dlg_full_boxes = self.vision.ocr.scan(dlg)
+                danger = detect_dialog_gem_danger(dlg, dlg_full_boxes, self.vision)
+                if danger is not None:
+                    logger.warning("強化確認彈窗觸發零鑽石防護（%s），立即取消！", danger)
+                    cancel = self.vision.ocr.find_first(
+                        dlg, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"], boxes=dlg_full_boxes
+                    )
+                    if cancel:
+                        self.device.tap(cancel.cx, cancel.cy, label="取消危險強化彈窗")
+                    materials_exhausted = True
+                    break
+                dlg_boxes = [b for b in dlg_full_boxes if 240 <= b.cx <= 1040 and 140 <= b.cy <= 600]
                 if self.vision.ocr.find_first(dlg, KW["retire_warn_high_rarity"], boxes=dlg_boxes) is not None:
                     logger.warning("強化確認彈窗偵測到高稀有度素材提示，安全取消並結束強化！")
-                    cancel = self.vision.ocr.find_first(dlg, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"])
+                    cancel = self.vision.ocr.find_first(
+                        dlg, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"], boxes=dlg_full_boxes
+                    )
                     if cancel:
                         self.device.tap(cancel.cx, cancel.cy, label="取消高稀有強化")
                     materials_exhausted = True
                     break
 
-                conf = self.vision.ocr.find_first(dlg, KW["confirm"], roi=ROI_REGIONS["dialog_buttons"])
+                conf = self.vision.ocr.find_first(
+                    dlg, KW["confirm"], roi=ROI_REGIONS["dialog_buttons"], boxes=dlg_full_boxes
+                )
                 if conf:
                     self.device.tap(conf.cx, conf.cy, label="確認強化")
                     self.device.sleep(1.1)

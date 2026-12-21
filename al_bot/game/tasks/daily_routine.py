@@ -36,6 +36,41 @@ class BookCandidate:
     count: int = 1
 
 
+# 後宅食物名稱 -> 實測底部標籤文字與圖示中央座標（1280x720，避開右上角黃色 + 補買鈕）
+DORM_FOOD_SLOTS: dict[str, tuple[str, tuple[int, int]]] = {
+    "氧氣可樂": ("食物1000", (438, 445)),
+    "冷卻水": ("食物2000", (563, 445)),
+    "魚雷天婦羅": ("食物3000", (688, 445)),
+    "海軍咖哩": ("食物5000", (813, 445)),
+    "皇家料理": ("食物10000", (937, 445)),
+    "滿漢全席": ("食物20000", (1062, 445)),
+}
+
+
+def resolve_dorm_food_slot(
+    food_name: str,
+    boxes: list[Any],
+    ocr,
+    image,
+) -> tuple[int, int] | None:
+    """依食物名稱優先比對實測標籤（食物1000..20000），回傳圖示中央安全點擊座標."""
+    mapping = DORM_FOOD_SLOTS.get(food_name)
+    if mapping is not None:
+        label_text, fallback_xy = mapping
+        # 嚴格比對完整數字結尾，避免「食物1000」誤中「食物10000」
+        for b in boxes:
+            if b.text.replace(" ", "") == label_text and 470 <= b.cy <= 545:
+                return (b.cx, max(400, b.cy - 65))
+        if ocr.find_first(image, "食物1000", boxes=boxes) is not None or ocr.find_first(
+            image, "食物5000", boxes=boxes
+        ) is not None:
+            return fallback_xy
+    hit = ocr.find_first(image, food_name, boxes=boxes)
+    if hit is not None:
+        return (hit.cx, max(380, hit.cy - 65))
+    return None
+
+
 def extract_level_from_text(text: str) -> int | None:
     """從文字（如 Lv.125 / LV125 / 125級）中解析艦船等級."""
     m = re.search(r"(?:lv\.?\s*|等級\s*)(\d{1,3})", text, flags=re.IGNORECASE)
@@ -863,13 +898,13 @@ class DailyRoutineTask(BaseTask):
             img = self.nav.capture()
             boxes = self.vision.ocr.scan(img)
 
-            # 嚴格依使用者設定的 dorm_food_priority 尋找優先食物
+            # 嚴格依使用者設定的 dorm_food_priority 尋找優先食物（實測底部顯示「食物1000..20000」）
             target_pos = POS["dorm_curry_slot"]
             for food_name in priority:
-                hit = self.vision.ocr.find_first(img, food_name, boxes=boxes)
-                if hit is not None:
+                slot = resolve_dorm_food_slot(food_name, boxes, self.vision.ocr, img)
+                if slot is not None:
                     used_food = food_name
-                    target_pos = (hit.cx, max(200, hit.cy - 40))
+                    target_pos = slot
                     logger.info("後宅定位到指定食物【%s】(%d, %d)", food_name, target_pos[0], target_pos[1])
                     break
 
@@ -883,7 +918,9 @@ class DailyRoutineTask(BaseTask):
                 if self.nav.handle_common_popups(chk, chk_boxes):
                     logger.info("後宅偵測到補買/提示彈窗，已安全取消並停止投餵")
                     break
-                if self.vision.ocr.find_first(chk, ("存糧已滿", "已滿", "上限", "數量不足", "購買"), boxes=chk_boxes) is not None:
+                if self.vision.ocr.find_first(
+                    chk, ("存糧已滿", "已滿", "超出存糧上限", "當前存糧上限", "數量不足", "購買"), boxes=chk_boxes
+                ) is not None:
                     cancel = self.vision.ocr.find_first(chk, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"])
                     if cancel:
                         self.device.tap(cancel.cx, cancel.cy, label="取消後宅購買彈窗")
