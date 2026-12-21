@@ -26,7 +26,11 @@ from al_bot.game.navigator import (
     is_probability_info_popup,
 )
 from al_bot.game.tasks.daily_hard import detect_campaign_chapter, is_hard_mode_screen, parse_stage_code
-from al_bot.game.tasks.daily_raids import inspect_daily_raid_card, is_daily_raid_carousel
+from al_bot.game.tasks.daily_raids import (
+    find_quick_battle_button,
+    inspect_daily_raid_card,
+    is_daily_raid_carousel,
+)
 from al_bot.game.tasks.daily_routine import (
     BookCandidate,
     build_tactical_grid_candidates,
@@ -992,6 +996,33 @@ class TestCoreModules(unittest.TestCase):
         )
         assert chosen is not None
         self.assertEqual((chosen.tier, chosen.has_bonus, chosen.cx, chosen.cy), ("purple", True, 259, 470))
+
+    def test_daily_raids_prefers_multi_quick_battle(self) -> None:
+        """實測商船護送展開後同時有『快速挑戰』與『快速挑戰3次』，應優先點多次掃蕩按鈕."""
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        vis = ScreenVision()
+
+        class _MockOCR:
+            def __init__(self, bxs):
+                self._bxs = bxs
+
+            def find_first(self, image, keywords, roi=None, boxes=None):
+                kws = (keywords,) if isinstance(keywords, str) else tuple(keywords)
+                pool = self._bxs if boxes is None else boxes
+                for b in pool:
+                    if text_matches(b.text, kws):
+                        return b
+                return None
+
+        raid_boxes = [
+            OCRBox("挑戰", "挑战", 0.99, 390, 315, 475, 355),
+            OCRBox("快速挑戰", "快速挑战", 0.99, 800, 315, 920, 355),
+            OCRBox("快速挑戰3次", "快速挑战3次", 0.99, 985, 315, 1120, 355),
+        ]
+        vis.ocr = _MockOCR(raid_boxes)  # type: ignore[assignment]
+        btn = find_quick_battle_button(vis, blank, raid_boxes)
+        assert btn is not None
+        self.assertEqual(btn.text, "快速挑戰3次")
 
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")

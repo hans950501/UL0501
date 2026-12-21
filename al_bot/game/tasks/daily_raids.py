@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from al_bot.game.constants import KW, POS, ROI_REGIONS
+from al_bot.game.navigator import detect_dialog_gem_danger
 from al_bot.game.tasks.base import BaseTask, TaskResult
 from al_bot.logger import get_logger
 from al_bot.vision.text_norm import text_matches
@@ -57,6 +58,19 @@ def inspect_daily_raid_card(
             if re.search(r"(?:^|\D)0\s*/\s*[1-9]", b.text):
                 return "done"
     return "open"
+
+
+def find_quick_battle_button(vision, img, boxes):
+    """優先回傳『快速挑戰N次』（一次掃光剩餘次數），其次回傳單次『快速挑戰 / 快速作戰』."""
+    multi = vision.ocr.find_first(img, KW["quick_battle_multi"], boxes=boxes)
+    if multi is not None:
+        return multi
+    return vision.find_button(
+        img,
+        template_name="btn_quick_battle",
+        keywords=KW["quick_battle"],
+        ocr_boxes=boxes,
+    )
 
 
 class DailyRaidsTask(BaseTask):
@@ -172,12 +186,16 @@ class DailyRaidsTask(BaseTask):
                 logger.warning("目前不在每日副本列表頁，停止滑動搜尋【%s】", title)
                 return "not_found"
 
-            if attempt < 2:
-                # 向左滑動檢視右側卡片
-                self.device.swipe(980, 360, 320, 360, duration_ms=480)
+            if attempt == 0:
+                # 優先向左翻（點擊 < 箭頭），避免漏掉最左側的「商船護送」
+                self.device.tap(*POS["daily_carousel_left"], label="每日副本向左翻")
+                self.device.swipe(320, 360, 980, 360, duration_ms=420)
+            elif attempt < 3:
+                # 再向右翻檢視右側卡片（破交作戰等）
+                self.device.tap(*POS["daily_carousel_right"], label="每日副本向右翻")
+                self.device.swipe(980, 360, 320, 360, duration_ms=420)
             else:
-                # 滑回左側
-                self.device.swipe(320, 360, 980, 360, duration_ms=480)
+                self.device.swipe(320, 360, 980, 360, duration_ms=420)
             self.device.sleep(1.0)
         return "not_found"
 
@@ -208,17 +226,12 @@ class DailyRaidsTask(BaseTask):
                 logger.info("副本【%s】今日剩餘次數為 0，結束此項目", title)
                 break
 
-            # 優先辨識「快速作戰」按鈕
+            # 優先辨識「快速挑戰N次」（一次掃光）或「快速挑戰 / 快速作戰」按鈕
             if use_quick_battle:
-                qb = self.vision.find_button(
-                    img,
-                    template_name="btn_quick_battle",
-                    keywords=KW["quick_battle"],
-                    ocr_boxes=boxes,
-                )
+                qb = find_quick_battle_button(self.vision, img, boxes)
                 if qb is not None:
-                    logger.info("副本【%s】第 %d 次點擊快速作戰", title, round_idx + 1)
-                    self.device.tap(qb.cx, qb.cy, label=f"{title}快速作戰")
+                    logger.info("副本【%s】第 %d 次點擊快速挑戰（%s）", title, round_idx + 1, qb.text)
+                    self.device.tap(qb.cx, qb.cy, label=f"{title}-{qb.text}")
                     self.device.sleep(1.4)
                     self._confirm_quick_battle_result()
                     clears += 1
@@ -248,18 +261,20 @@ class DailyRaidsTask(BaseTask):
                     clears += 1
                     continue
 
-            # 嘗試點擊畫面第一個可見的「快速作戰」對應的最高難度條目（常位於右側上方）
+            # 嘗試點擊畫面第一個可見的最高難度條目（如 Lv.95），展開快速挑戰3次 / 快速挑戰 / 挑戰
             if round_idx == 0:
-                logger.debug("未直接看到快速作戰或出擊按鈕，嘗試點選最高難度列")
-                self.device.tap(880, 210, label=f"{title}選擇難度")
-                self.device.sleep(1.2)
+                top_lv = self.vision.ocr.find_first(img, ("Lv.", "LV."), roi=(350, 150, 1150, 310), boxes=boxes)
+                tx, ty = (top_lv.cx + 90, top_lv.cy + 70) if top_lv is not None else POS["daily_top_difficulty"]
+                logger.info("未直接看到快速挑戰按鈕，點擊最高難度列 (%d, %d) 展開", tx, ty)
+                self.device.tap(tx, ty, label=f"{title}展開最高難度")
+                self.device.sleep(1.1)
                 continue
             break
 
         return clears
 
     def _confirm_quick_battle_result(self) -> None:
-        """處理快速作戰確認彈窗與獎勵獲得畫面."""
+        """處理快速挑戰確認彈窗與獎勵獲得畫面（經過零鑽石防護）."""
         for _ in range(5):
             img = self.nav.capture()
             boxes = self.vision.ocr.scan(img)
@@ -267,10 +282,19 @@ class DailyRaidsTask(BaseTask):
                 self.device.sleep(0.9)
                 continue
             confirm = self.vision.ocr.find_first(
-                img, KW["confirm"], roi=ROI_REGIONS["dialog_buttons"]
+                img, KW["confirm"], roi=ROI_REGIONS["dialog_buttons"], boxes=boxes
             )
             if confirm is not None:
-                self.device.tap(confirm.cx, confirm.cy, label="確認快速作戰")
+                danger = detect_dialog_gem_danger(img, boxes, self.vision)
+                if danger is not None:
+                    logger.warning("快速挑戰確認彈窗觸發零鑽石防護（%s），立即取消！", danger)
+                    cancel = self.vision.ocr.find_first(
+                        img, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"], boxes=boxes
+                    )
+                    if cancel:
+                        self.device.tap(cancel.cx, cancel.cy, label="取消危險彈窗")
+                    break
+                self.device.tap(confirm.cx, confirm.cy, label="確認快速挑戰")
                 self.device.sleep(1.2)
                 continue
             break

@@ -66,6 +66,9 @@ POS = {
 
     # 每日挑戰內頁 & 主線章節地圖頁（實測 1280x720）
     "daily_quick_battle": (1060, 610),
+    "daily_carousel_left": (46, 388),  # 每日副本橫向輪播左箭頭 <
+    "daily_carousel_right": (1203, 388),# 每日副本橫向輪播右箭頭 >
+    "daily_top_difficulty": (494, 255),# 每日副本內頁最高難度條目（如 Lv.95 商船護送）
     "campaign_prev_chap": (59, 390),   # 主線左上/左箭頭「上一章」
     "campaign_next_chap": (1237, 390), # 主線右箭頭「下一章」
     "campaign_mode_toggle": (115, 665),# 主線左下「困難/普通」模式切換鈕
@@ -164,7 +167,8 @@ KW = {
     "raid_maritime_attack": ("海域突進",),
     "raid_fierce_assault": ("斬首行動", "斬首行勤"),
     "raid_supply_line": ("破交作戰",),
-    "quick_battle": ("快速作戰", "一鍵掃蕩", "掃蕩"),
+    "quick_battle_multi": ("快速挑戰4次", "快速挑戰3次", "快速挑戰2次"),
+    "quick_battle": ("快速挑戰", "QUICK BATTLE", "快速作戰", "一鍵掃蕩", "掃蕩"),
     "raid_remaining_zero": ("0/4", "0/3", "0/2", "0/1", "今日次數已用完", "剩餘次數0"),
 
     # 每日例行
