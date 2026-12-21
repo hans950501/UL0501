@@ -53,6 +53,7 @@ POS = {
 
     # 科研 & 軍部科研室實測座標
     "lab_research_room": (394, 462),# 科研 -> 軍部科研室
+    "research_queue_btn": (35, 360),# 軍部科研室左側垂直「隊列詳情」頁籤
     "research_refresh_btn": (1229, 670), # 軍部科研室右下「點擊刷新」
 
     # 商店 & 軍火補給商店實測座標
@@ -204,7 +205,10 @@ KW = {
     "research_entry": ("科研", "研發", "ACADEMY"),
     "research_lab": ("軍部科研室", "軍部研究室", "科研項目"),
     "research_room_markers": ("軍部科研室", "研發選項", "點擊刷新", "定向研發", "魔方解析", "資金募集", "研究委託"),
-    "research_start": ("開始研究", "開始研發", "啟動"),
+    "research_start": ("確認研發", "開始研究", "開始研發", "啟動"),
+    "research_queue_add": ("加入隊列",),
+    "research_queue_full": ("隊列已滿", "無法加入隊列"),
+    "research_queue_title": ("隊列詳情",),
     "research_refresh": ("點擊刷新", "刷新", "免費刷新"),
     "research_free": ("免費", "研究委託", "基礎研究", "數據收集", "無消耗"),
 

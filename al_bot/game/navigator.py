@@ -551,6 +551,14 @@ class GameNavigator:
                 self.device.sleep(1.2)
                 continue
 
+            # 若左上角明確出現『返回』文字鈕（如 3D 角色互動房對話結束後右上是設定齒輪），直接點擊它，絕不誤開右側設定！
+            top_left_boxes = [b for b in boxes if b.cx <= 220 and b.cy <= 100]
+            ret_btn = self.vision.ocr.find_first(img, ("返回",), boxes=top_left_boxes)
+            if ret_btn is not None:
+                self.device.tap(ret_btn.cx, ret_btn.cy, label="左上返回文字鈕")
+                self.device.sleep(1.2)
+                continue
+
             # 優先使用左上角返回鍵（避免不明頁面誤觸右上功能鈕）；奇數步再嘗試回主頁圖示/右上房子
             if step % 2 == 0:
                 back_btn = self.vision.find_button(img, template_name="btn_back")

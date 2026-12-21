@@ -877,6 +877,59 @@ class TestCoreModules(unittest.TestCase):
         self.assertTrue(nav_low.handle_common_popups(canvas, boxes=low_text_boxes))
         self.assertEqual([(x, y) for x, y, _ in dev_low.taps], [(930, 176)])
 
+    def test_research_queue_full_and_room_top_left_return(self) -> None:
+        """回歸測試：科研『隊列詳情』滿 5/5 不誤點『停止研發』；3D 互動房對話結束優先點左上『返回』."""
+        from al_bot.game.tasks.research import ResearchTask
+
+        blank = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        queue_boxes = [
+            OCRBox("隊列詳情", "队列详情", 0.99, 130, 38, 220, 68),
+            OCRBox("進行中", "进行中", 0.99, 190, 555, 270, 585),
+            OCRBox("等待進行", "等待进行", 0.99, 400, 555, 485, 585),
+            OCRBox("等待進行", "等待进行", 0.99, 620, 555, 705, 585),
+            OCRBox("等待進行", "等待进行", 0.99, 840, 555, 925, 585),
+            OCRBox("等待進行", "等待进行", 0.99, 1060, 555, 1145, 585),
+        ]
+
+        class _FixedOCR:
+            def __init__(self, bxs):
+                self._bxs = bxs
+
+            def scan(self, image, roi=None):
+                return list(self._bxs)
+
+            def find_first(self, image, keywords, roi=None, boxes=None):
+                kws = (keywords,) if isinstance(keywords, str) else tuple(keywords)
+                pool = self._bxs if boxes is None else boxes
+                for b in pool:
+                    if roi is not None and not (roi[0] <= b.cx <= roi[2] and roi[1] <= b.cy <= roi[3]):
+                        continue
+                    if text_matches(b.text, kws):
+                        return b
+                return None
+
+        class _Dev(_FakeDevice):
+            def screenshot(self):
+                return blank
+
+        dev_q = _Dev()
+        vis_q = ScreenVision()
+        vis_q.ocr = _FixedOCR(queue_boxes)  # type: ignore[assignment]
+        nav_q = GameNavigator(dev_q, vis_q, save_error_screenshots=False)  # type: ignore[arg-type]
+        task = ResearchTask(nav_q, {"research": {"enabled": True}})
+        claimed, is_full = task._check_research_queue()
+        self.assertEqual(claimed, 0)
+        self.assertTrue(is_full)
+
+        # 3D 互動房對話結束後：就算奇數步也必須點左上『返回』，不可點右上設定齒輪
+        room_done_boxes = [OCRBox("返回", "返回", 0.99, 65, 35, 125, 65)]
+        dev_r = _Dev()
+        vis_r = ScreenVision()
+        vis_r.ocr = _FixedOCR(room_done_boxes)  # type: ignore[assignment]
+        nav_r = GameNavigator(dev_r, vis_r, save_error_screenshots=False)  # type: ignore[arg-type]
+        self.assertFalse(nav_r.return_to_main(max_steps=3))
+        self.assertTrue(all((x, y) == (95, 50) for x, y, _ in dev_r.taps))
+
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")
         dev = ADBDevice(ld, instance_index=0)
