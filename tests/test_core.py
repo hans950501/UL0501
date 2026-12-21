@@ -790,6 +790,54 @@ class TestCoreModules(unittest.TestCase):
         self.assertFalse(nav3.return_to_main(max_steps=2))
         self.assertEqual(dev3.taps, [])
 
+    def test_daily_hard_multiple_sorties_clicks_max_before_sortie(self) -> None:
+        """回歸測試：出現『連續作戰』視窗時必須先點 MAX 再點『出擊』."""
+        from al_bot.game.tasks.daily_hard import DailyHardTask, is_multiple_sorties_dialog
+
+        blank = np.full((720, 1280, 3), 120, dtype=np.uint8)
+        dlg_boxes = [
+            OCRBox("連續作戰", "连续作战", 0.99, 130, 140, 310, 180),
+            OCRBox("作戰次數", "作战次数", 0.99, 220, 275, 420, 315),
+            OCRBox("MAX", "max", 0.99, 880, 275, 958, 315),
+            OCRBox("出擊", "出击", 0.99, 760, 560, 960, 635),
+        ]
+        self.assertTrue(is_multiple_sorties_dialog(dlg_boxes))
+
+        class _SortieOCR:
+            def scan(self, image, roi=None):
+                return list(dlg_boxes)
+
+            def find_first(self, image, keywords, roi=None, boxes=None):
+                kws = (keywords,) if isinstance(keywords, str) else tuple(keywords)
+                pool = dlg_boxes if boxes is None else boxes
+                for b in pool:
+                    if roi is not None and not (roi[0] <= b.cx <= roi[2] and roi[1] <= b.cy <= roi[3]):
+                        continue
+                    if text_matches(b.text, kws):
+                        return b
+                return None
+
+        class _StubNav:
+            def __init__(self):
+                self.device = _FakeDevice()
+                self.vision = ScreenVision()
+                self.vision.ocr = _SortieOCR()  # type: ignore[assignment]
+
+            def capture(self):
+                return blank
+
+            def handle_common_popups(self, img, boxes):
+                return False
+
+            def find_and_tap(self, **kwargs):
+                self.device.tap(860, 597, label=kwargs.get("label", ""))
+                return object()
+
+        nav = _StubNav()
+        task = DailyHardTask(nav, {"daily_hard": {"target_stage": "11-4"}})  # type: ignore[arg-type]
+        self.assertTrue(task._confirm_sortie_with_max("11-4"))
+        self.assertEqual([lbl for _, _, lbl in nav.device.taps], ["連續作戰MAX", "困難11-4連續出擊"])
+
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")
         dev = ADBDevice(ld, instance_index=0)
