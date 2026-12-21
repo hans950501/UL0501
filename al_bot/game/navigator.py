@@ -288,7 +288,16 @@ class GameNavigator:
         if gem_reason is not None:
             logger.error("【零鑽石防護攔截】偵測到疑似消耗鑽石/付費視窗（%s），立即自動取消！", gem_reason)
             self.save_debug_screenshot("gem_guard_blocked", image)
-            cancel = self.vision.ocr.find_first(image, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"], boxes=None)
+            # 僅比對真正的按鈕文字（絕不讓「否」子字串誤命中「是否花費 100 鑽石購買 3000 物資」內文！）
+            cancel = next(
+                (
+                    b for b in scanned
+                    if 280 <= b.cx <= 1000
+                    and 460 <= b.cy <= 620
+                    and b.norm_text in ("取消", "放弃", "放棄", "否")
+                ),
+                None,
+            )
             if cancel is not None:
                 self.device.tap(cancel.cx, cancel.cy, label="零鑽石防護-取消")
             else:
