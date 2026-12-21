@@ -108,6 +108,50 @@ def score_commission_card(
     return 100, is_major
 
 
+def build_tactical_grid_candidates(boxes: list[Any]) -> list[BookCandidate]:
+    """
+    依台服戰術學院實測 2x6 教科書網格（1280x720）建立候選清單：
+    - 上排（cy=358）：T4 彩書（欄 0..2） / T3 金書（欄 3..5）
+    - 下排（cy=470）：T2 紫書（欄 0..2） / T1 藍書（欄 3..5）
+    搭配 OCR 讀到的 EXP200% / EXP150% 加成標籤與右下角數量判斷（僅明確讀到 "0" 視為無庫存）。
+    """
+    cols = (259, 403, 546, 689, 833, 976)
+    rows = (358, 470)
+    bonus_boxes = [
+        b for b in boxes
+        if text_matches(b.text, KW["tactical_bonus"]) and 280 <= b.cy <= 465
+    ]
+    candidates: list[BookCandidate] = []
+    for r_idx, ry in enumerate(rows):
+        for c_idx, cx in enumerate(cols):
+            if r_idx == 0:
+                tier = "rainbow" if c_idx < 3 else "gold"
+            else:
+                tier = "purple" if c_idx < 3 else "blue"
+            has_bonus = any(
+                abs(bb.cx - cx) <= 68 and (ry - 68) <= bb.cy <= (ry - 18)
+                for bb in bonus_boxes
+            )
+            count = 1
+            for b in boxes:
+                if (cx + 4) <= b.cx <= (cx + 58) and (ry + 16) <= b.cy <= (ry + 44):
+                    cleaned = b.text.strip().replace(":", "")
+                    if cleaned.isdigit():
+                        count = int(cleaned)
+                        break
+            candidates.append(
+                BookCandidate(
+                    tier=tier,
+                    has_bonus=has_bonus,
+                    cx=cx,
+                    cy=ry,
+                    label=f"{tier}_r{r_idx}c{c_idx}",
+                    count=count,
+                )
+            )
+    return candidates
+
+
 def choose_tactical_book(
     ship_rarity: str,
     books: list[BookCandidate],
@@ -579,14 +623,14 @@ class DailyRoutineTask(BaseTask):
                 self.device.sleep(1.0)
                 continue
 
-            # 若跳出技能學習完成對話框（有「繼續學習」或「確定」）
-            cont = self.vision.ocr.find_first(img, KW["tactical_continue"], boxes=boxes)
-            if cont is not None:
+            # 若跳出技能學習完成對話框（實測：「...是否繼續學習該技能？」僅有取消 / 確定）
+            cont_prompt = self.vision.ocr.find_first(img, KW["tactical_continue"], boxes=boxes)
+            if cont_prompt is not None:
                 # 判斷該技能是否已練滿（Lv.10 / MAX / 滿級）
                 skill_maxed = self.vision.ocr.find_first(img, ("MAX", "滿級", "Lv.10", "LV10"), boxes=boxes) is not None
                 if skill_maxed and rules.get("auto_pick_next_ship", True):
                     logger.info("偵測到艦船技能已滿級，關閉續學並自動挑選下一艘艦船")
-                    cancel = self.vision.ocr.find_first(img, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"])
+                    cancel = self.vision.ocr.find_first(img, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"], boxes=boxes)
                     if cancel:
                         self.device.tap(cancel.cx, cancel.cy, label="取消續學準備換船")
                     else:
@@ -596,31 +640,46 @@ class DailyRoutineTask(BaseTask):
                         handled += 1
                     continue
 
-                # 尚未滿級：點擊繼續學習 -> 進入教科書選擇頁依規則選書！
-                self.device.tap(cont.cx, cont.cy, label="進入教科書續學")
+                danger = detect_dialog_gem_danger(img, boxes, self.vision)
+                if danger is not None:
+                    logger.warning("戰術學院續學彈窗觸發零鑽石防護（%s），立即取消！", danger)
+                    cancel = self.vision.ocr.find_first(img, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"], boxes=boxes)
+                    if cancel:
+                        self.device.tap(cancel.cx, cancel.cy, label="取消危險彈窗")
+                    break
+
+                # 尚未滿級：點擊彈窗『確定』（若為舊版『繼續學習』按鈕則直接點該按鈕）
+                conf_btn = self.vision.ocr.find_first(img, KW["confirm"], roi=ROI_REGIONS["dialog_buttons"], boxes=boxes)
+                target_btn = conf_btn if conf_btn is not None else cont_prompt
+                self.device.tap(target_btn.cx, target_btn.cy, label="進入教科書續學")
                 self.device.sleep(1.3)
                 if self._pick_book_and_start_training(rules):
                     handled += 1
                 continue
 
-            conf = self.vision.ocr.find_first(img, KW["confirm"], roi=ROI_REGIONS["dialog_buttons"])
+            conf = self.vision.ocr.find_first(img, KW["confirm"], roi=ROI_REGIONS["dialog_buttons"], boxes=boxes)
             if conf is not None:
+                danger = detect_dialog_gem_danger(img, boxes, self.vision)
+                if danger is not None:
+                    logger.warning("戰術學院確認彈窗觸發零鑽石防護（%s），立即取消！", danger)
+                    break
                 self.device.tap(conf.cx, conf.cy, label="戰術學院確認")
                 handled += 1
                 self.device.sleep(1.0)
                 continue
             break
 
-        # Step B: 檢查畫面上是否有空閒學習槽位（自動換下一艘船繼續練）
+        # Step B: 檢查畫面上是否有空閒學習槽位（排除上鎖的「點擊解鎖空位」）
         if rules.get("auto_pick_next_ship", True):
             for _ in range(4):
                 img = self.nav.capture()
                 boxes = self.vision.ocr.scan(img)
+                safe_boxes = [b for b in boxes if not text_matches(b.text, ("解鎖", "鎖"))]
                 empty_slot = self.vision.find_button(
                     img,
                     template_name="btn_tactical_empty_slot",
-                    keywords=("選擇艦船", "空閒", "點擊添加", "新增"),
-                    ocr_boxes=boxes,
+                    keywords=("選擇艦船", "空閒", "點擊添加"),
+                    ocr_boxes=safe_boxes,
                 )
                 if empty_slot is None:
                     break
@@ -682,39 +741,44 @@ class DailyRoutineTask(BaseTask):
             ship_rarity = "rainbow"
         logger.info("戰術學院當前艦船稀有度判定：%s", ship_rarity)
 
-        # 2. 掃描畫面中的教科書候選框（常見位於畫面中下方 y=250..560）
+        # 2. 掃描畫面中的教科書候選框（實測 2x6 網格 + EXP200%/EXP150% 加成標籤）
         candidates: list[BookCandidate] = []
         bonus_boxes = self.vision.ocr.find_all(img, KW["tactical_bonus"], boxes=boxes)
-
-        book_boxes = [
-            b
+        in_book_grid = any(
+            text_matches(b.text, ("SKiIl", "Skill", "SKILL", "教材", "獲得技能經驗"))
             for b in boxes
-            if text_matches(b.text, ("T4", "T3", "T2", "T1", "教科書", "教材"))
-            and 220 <= b.cy <= 600
-        ]
+        ) or bool(bonus_boxes)
 
-        for b in book_boxes:
-            tier = "unknown"
-            if text_matches(b.text, ("T4", "彩")):
-                tier = "rainbow"
-            elif text_matches(b.text, ("T3", "金")):
-                tier = "gold"
-            elif text_matches(b.text, ("T2", "紫")):
-                tier = "purple"
-            elif text_matches(b.text, ("T1", "藍")):
-                tier = "blue"
-            else:
-                tier = self.vision.classify_rarity_color(
-                    img, (max(0, b.x1 - 20), max(0, b.y1 - 60), min(1280, b.x2 + 20), min(720, b.y2 + 10))
+        if in_book_grid:
+            candidates = build_tactical_grid_candidates(boxes)
+        else:
+            book_boxes = [
+                b
+                for b in boxes
+                if text_matches(b.text, ("T4", "T3", "T2", "T1", "教科書", "教材"))
+                and 220 <= b.cy <= 540
+            ]
+            for b in book_boxes:
+                tier = "unknown"
+                if text_matches(b.text, ("T4", "彩")):
+                    tier = "rainbow"
+                elif text_matches(b.text, ("T3", "金")):
+                    tier = "gold"
+                elif text_matches(b.text, ("T2", "紫")):
+                    tier = "purple"
+                elif text_matches(b.text, ("T1", "藍")):
+                    tier = "blue"
+                else:
+                    tier = self.vision.classify_rarity_color(
+                        img, (max(0, b.x1 - 20), max(0, b.y1 - 60), min(1280, b.x2 + 20), min(720, b.y2 + 10))
+                    )
+                if tier == "unknown":
+                    continue
+
+                has_bonus = any(
+                    abs(bb.cx - b.cx) <= 95 and abs(bb.cy - b.cy) <= 95 for bb in bonus_boxes
                 )
-            if tier == "unknown":
-                continue
-
-            # 檢查該教科書周邊 95px 內是否有「加成 / 150% / +50%」標籤
-            has_bonus = any(
-                abs(bb.cx - b.cx) <= 95 and abs(bb.cy - b.cy) <= 95 for bb in bonus_boxes
-            )
-            candidates.append(BookCandidate(tier=tier, has_bonus=has_bonus, cx=b.cx, cy=b.cy, label=b.text))
+                candidates.append(BookCandidate(tier=tier, has_bonus=has_bonus, cx=b.cx, cy=b.cy, label=b.text))
 
         chosen = choose_tactical_book(ship_rarity, candidates, rules)
         if chosen is not None:
@@ -730,10 +794,10 @@ class DailyRoutineTask(BaseTask):
             logger.info("未偵測到明確教科書列表，嘗試直接確認既有預設技能書")
 
         start_btn = self.nav.find_and_tap(
-            keywords=("開始學習", "開始訓練", "確定", "確認"),
-            roi=(400, 460, 1180, 690),
+            keywords=KW["tactical_start"] + KW["confirm"],
+            roi=(920, 560, 1265, 700),
             timeout=3.5,
-            label="確認開始技能學習",
+            label="確認開始課程",
         )
         if start_btn:
             self.device.sleep(1.0)

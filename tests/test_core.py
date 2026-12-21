@@ -29,6 +29,7 @@ from al_bot.game.tasks.daily_hard import detect_campaign_chapter, is_hard_mode_s
 from al_bot.game.tasks.daily_raids import inspect_daily_raid_card, is_daily_raid_carousel
 from al_bot.game.tasks.daily_routine import (
     BookCandidate,
+    build_tactical_grid_candidates,
     choose_tactical_book,
     extract_level_from_text,
     score_commission_card,
@@ -966,6 +967,31 @@ class TestCoreModules(unittest.TestCase):
         with_gem_icon[300:340, 600:640] = (120, 20, 230)  # HSV 約 H=166 高飽和洋紅
         self.assertFalse(is_oil_commission_confirm_dialog(with_gem_icon, oil_boxes, vis))
         self.assertIsNotNone(detect_dialog_gem_danger(with_gem_icon, oil_boxes, vis))
+
+    def test_tactical_grid_candidates_match_real_exp_labels(self) -> None:
+        """實測戰術學院 2x6 網格以位置區分 T4/T3/T2/T1，並以 EXP200%/EXP150% 判斷加成."""
+        boxes = [
+            OCRBox("EXP200%", "exp200%", 0.99, 220, 300, 298, 326),
+            OCRBox("EXP150%", "exp150%", 0.99, 658, 300, 734, 326),
+            OCRBox("EXP150%", "exp150%", 0.99, 225, 412, 305, 438),
+            OCRBox("EXP150%", "exp150%", 0.99, 658, 412, 734, 438),
+            OCRBox("0", "0", 0.99, 710, 378, 730, 400),  # 模擬金加成書歸零
+        ]
+        cands = build_tactical_grid_candidates(boxes)
+        self.assertEqual(len(cands), 12)
+        # 非彩船禁彩書，且金加成歸零 -> 必選紫加成（T2 r1c0）而不是無加成金書！
+        chosen = choose_tactical_book(
+            "gold",
+            cands,
+            {
+                "ur_use_rainbow_book": True,
+                "non_ur_forbid_rainbow": True,
+                "prefer_bonus_book": True,
+                "fallback_purple_bonus_before_plain_gold": True,
+            },
+        )
+        assert chosen is not None
+        self.assertEqual((chosen.tier, chosen.has_bonus, chosen.cx, chosen.cy), ("purple", True, 259, 470))
 
     def test_adb_coordinate_scaling(self) -> None:
         ld = LDPlayerController(r"C:\LDPlayer\LDPlayer14")
