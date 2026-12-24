@@ -15,13 +15,13 @@
     <h1>碧藍航線繁中服<br>自動代打工具</h1>
     <p class="lead">給<strong>繁中服（新版 UI）＋ 雷電模擬器 9 / 14</strong> 用的輕量工具。背景執行，平時幾乎不吃資源；用本機網頁控制台調整策略，也能交給 Windows 排程每天自動跑。</p>
     <div class="cta">
-      <a class="btn primary" id="dl-btn" href="https://github.com/hans950501/UL0501/releases/download/v0.1.0/AzurLaneBot-v0.1.0-win64.zip">
-        下載 <span data-rel="tag">v0.1.0</span> 免安裝版
+      <a class="btn primary" id="dl-btn" href="https://github.com/hans950501/UL0501/releases/download/v0.2.0/AzurLaneBot-v0.2.0-win64.zip">
+        下載 <span data-rel="tag">v0.2.0</span> 免安裝版
       </a>
       <a class="btn" href="https://github.com/hans950501/UL0501">GitHub 原始碼</a>
     </div>
     <p class="release-meta">
-      <span data-rel="date">2026-12-21 發布</span> · Windows 64 位元 · <span data-rel="size">約 131 MB</span> · 不需要安裝 Python
+      <span data-rel="date">2026-12-24 發布</span> · Windows 64 位元 · <span data-rel="size">約 131 MB</span> · 不需要安裝 Python
     </p>
   </div>
 </header>
@@ -47,7 +47,7 @@
           <ol class="steps">
             <li>
               <h4>下載並解壓縮</h4>
-              <p>下載 <a data-rel="zip-link" href="https://github.com/hans950501/UL0501/releases/download/v0.1.0/AzurLaneBot-v0.1.0-win64.zip"><code data-rel="zip-name">AzurLaneBot-v0.1.0-win64.zip</code></a>，解壓縮到任意資料夾（例如 <code>D:\AzurLaneBot</code>）。</p>
+              <p>下載 <a data-rel="zip-link" href="https://github.com/hans950501/UL0501/releases/download/v0.2.0/AzurLaneBot-v0.2.0-win64.zip"><code data-rel="zip-name">AzurLaneBot-v0.2.0-win64.zip</code></a>，解壓縮到任意資料夾（例如 <code>D:\AzurLaneBot</code>）。</p>
             </li>
             <li>
               <h4>設定雷電模擬器</h4>
@@ -71,8 +71,8 @@
             <h4>Windows 顯示「已保護您的電腦」？</h4>
             <p>這個 exe 沒有數位簽章，SmartScreen 可能會攔下。請確認是從本頁或 <a href="https://github.com/hans950501/UL0501/releases">GitHub Releases</a> 下載，比對雜湊值後再按「其他資訊 → 仍要執行」。</p>
             <p class="hash-label">SHA256</p>
-            <code class="hash" data-rel="sha256">949b7d9cd7b352700c7507a48705b3a1df75462b45193e28c121c952d43a5e82</code>
-            <p class="note">PowerShell 檢查：<code>Get-FileHash .\<span data-rel="zip-name">AzurLaneBot-v0.1.0-win64.zip</span></code></p>
+            <code class="hash" data-rel="sha256">5dc4091c3333f3e9e9d9634a3bce5756cfd5bd5b2e9d99f4ff0ab0e900252491</code>
+            <p class="note">PowerShell 檢查：<code>Get-FileHash .\<span data-rel="zip-name">AzurLaneBot-v0.2.0-win64.zip</span></code></p>
           </div>
           <div class="card">
             <h4>更新版本</h4>
@@ -108,8 +108,7 @@
       <h2>目前狀態</h2>
       <div class="grid two">
         <article>
-          <h3>開發版更新重點</h3>
-          <p class="note">這些已合併到原始碼，會隨下一個版本發行；目前可下載的 v0.1.0 還沒有包含。</p>
+          <h3>v0.2.0 更新重點</h3>
           <ul>
             <li>每次換頁都先確認到了哪個畫面，看不懂就停下，不再照固定座標盲點</li>
             <li>修正船塢退役與連續強化、委託、科研、戰術學院、演習、META、困難關卡</li>
@@ -121,9 +120,9 @@
         </article>
         <article>
           <h3>已知問題</h3>
-          <p>v0.1.0 的部分每日任務無法順利進入或會回報 0 次，例如大型作戰入口、META 支援、困難關卡切換章節、船塢已滿時的處理。開發版已修正這些流程，進度見 <a href="https://github.com/hans950501/UL0501/issues/5">總規劃 #5</a>。</p>
-          <p>開發版尚未實測：塞壬要塞、安全海域刷圖。仲裁機關不會自動打。</p>
-          <p class="note">遇到時請附上 <code>logs\screenshots\</code> 的截圖回報，能大幅加快修正。</p>
+          <p>還沒完整實測：塞壬要塞、安全海域刷圖、每日挑戰打不過時改打較低關卡。仲裁機關不會自動打。進度見 <a href="https://github.com/hans950501/UL0501/issues/5">總規劃 #5</a>。</p>
+          <p><b>從 v0.1.0 升級：</b>以前進不去的功能現在會真的執行。第一次按「一鍵全自動」前，請先在控制台確認補給箱、黃幣的保留量和船塢保護條件。</p>
+          <p class="note">遇到問題時請附上 <code>logs\screenshots\</code> 的截圖回報，能大幅加快修正。</p>
         </article>
       </div>
     </div>
@@ -144,7 +143,7 @@
 <footer>
   <div class="wrap">
     <p>本工具只供個人學習與輔助操作研究使用。使用自動化工具可能違反遊戲服務條款，帳號風險由使用者自行承擔。本專案與遊戲營運商沒有任何關係。</p>
-    <p>MIT License · <a href="https://github.com/hans950501/UL0501">hans950501/UL0501</a> · 目前版本 <span data-rel="tag">v0.1.0</span></p>
+    <p>MIT License · <a href="https://github.com/hans950501/UL0501">hans950501/UL0501</a> · 目前版本 <span data-rel="tag">v0.2.0</span></p>
   </div>
 </footer>
 </body>
