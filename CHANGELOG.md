@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24
+每日任務與大型作戰改為先看懂畫面再操作。
+
+升級注意：以前進不去的功能現在會真的執行。大型作戰預設會使用補給箱、大世界掃貨預設會花黃幣與憑證、船塢整理會依保護條件退役，首次執行「一鍵全自動」前請先在控制台確認保留量與保護條件。
+
 ### Added
 - 共用畫面辨識 `al_bot/game/screen.py`：每次換頁都確認真的到了預期畫面；看不懂的畫面不再用固定座標盲點。
 - 防止排程與桌面版同時操作同一台模擬器（`al_bot/engine/instance_lock.py`）。
@@ -80,5 +85,6 @@
 ### Known issues
 - 每日流程仍有多項任務無法進入或回報 0 次，見 #5。
 
-[Unreleased]: https://github.com/hans950501/UL0501/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/hans950501/UL0501/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/hans950501/UL0501/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/hans950501/UL0501/releases/tag/v0.1.0
