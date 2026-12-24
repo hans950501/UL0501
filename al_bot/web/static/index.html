@@ -406,10 +406,14 @@
         <div class="form-row"><label>啟用內建背景排程</label><input type="checkbox" id="cfg_sched_enabled"></div>
         <div class="form-row"><label>每日觸發時間 (逗號分隔)</label><input type="text" id="cfg_daily_times" placeholder="00:20, 12:30, 20:00"></div>
         <div class="form-row"><label>大世界專屬時段 (留空皆跑)</label><input type="text" id="cfg_opsi_times" placeholder="00:20, 20:00"></div>
-        <div class="form-row"><label>包含：每日挑戰 / 困難關卡</label><span><input type="checkbox" id="cfg_sched_raids"> / <input type="checkbox" id="cfg_sched_hard"></span></div>
-        <div class="form-row"><label>包含：每日例行 / 軍部研究室</label><span><input type="checkbox" id="cfg_sched_routine"> / <input type="checkbox" id="cfg_sched_research"></span></div>
-        <div class="form-row"><label>包含：演習 / 世界頻道 META</label><span><input type="checkbox" id="cfg_sched_pvp"> / <input type="checkbox" id="cfg_sched_meta"></span></div>
-        <div class="form-row"><label>包含：普通補給商店 / 大世界裝備掃貨</label><span><input type="checkbox" id="cfg_sched_event_shop"> / <input type="checkbox" id="cfg_sched_opsi_shop"></span></div>
+        <div class="form-row"><label>包含：每日挑戰</label><input type="checkbox" id="cfg_sched_raids"></div>
+        <div class="form-row"><label>包含：困難關卡</label><input type="checkbox" id="cfg_sched_hard"></div>
+        <div class="form-row"><label>包含：每日例行</label><input type="checkbox" id="cfg_sched_routine"></div>
+        <div class="form-row"><label>包含：軍部研究室</label><input type="checkbox" id="cfg_sched_research"></div>
+        <div class="form-row"><label>包含：演習</label><input type="checkbox" id="cfg_sched_pvp"></div>
+        <div class="form-row"><label>包含：世界頻道 META</label><input type="checkbox" id="cfg_sched_meta"></div>
+        <div class="form-row"><label>包含：普通補給商店</label><input type="checkbox" id="cfg_sched_event_shop"></div>
+        <div class="form-row"><label>包含：大世界裝備掃貨</label><input type="checkbox" id="cfg_sched_opsi_shop"></div>
         <div class="form-row"><label>包含：大型作戰（大世界清圖）</label><input type="checkbox" id="cfg_sched_opsi"></div>
         <div style="margin-top:12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
@@ -424,36 +428,58 @@
         <h2>⚔️ 每日挑戰副本開關</h2>
         <div class="form-row"><label>啟用每日挑戰副本</label><input type="checkbox" id="cfg_raids_enabled"></div>
         <div class="form-row"><label>優先使用「快速作戰」一鍵掃蕩</label><input type="checkbox" id="cfg_use_quick_battle"></div>
-        <div class="form-row"><label>戰術研修 / 商船護送 / 海域突進</label>
-          <span>
-            <input type="checkbox" id="cfg_raid_tactical">
-            <input type="checkbox" id="cfg_raid_escort">
-            <input type="checkbox" id="cfg_raid_maritime">
-          </span>
+        <div class="form-row"><label>戰術研修</label><input type="checkbox" id="cfg_raid_tactical"></div>
+        <div class="form-row"><label>商船護送</label><input type="checkbox" id="cfg_raid_escort"></div>
+        <div class="form-row"><label>海域突進</label><input type="checkbox" id="cfg_raid_maritime"></div>
+        <div class="form-row"><label>斬首行動</label><input type="checkbox" id="cfg_raid_fierce"></div>
+        <div class="form-row"><label>破交作戰</label><input type="checkbox" id="cfg_raid_supply"></div>
+        <div class="form-row"><label>兵裝訓練</label><input type="checkbox" id="cfg_raid_armament"></div>
+        <div class="form-row"><label>戰術研修要刷的教材</label>
+          <select id="cfg_raid_tactical_type">
+            <option value="航空">航空</option>
+            <option value="炮擊">炮擊</option>
+            <option value="雷擊">雷擊</option>
+            <option value="平均">平均（三種各打一次）</option>
+          </select>
         </div>
-        <div class="form-row"><label>斬首行動 / 破交作戰</label>
-          <span>
-            <input type="checkbox" id="cfg_raid_fierce">
-            <input type="checkbox" id="cfg_raid_supply">
-          </span>
+        <div class="form-row"><label>商船護送要打的種類</label>
+          <select id="cfg_raid_escort_type">
+            <option value="火力">火力</option>
+            <option value="空域">空域</option>
+            <option value="平均">平均（輪流）</option>
+          </select>
         </div>
       </div>
 
       <div class="card">
         <h2>🌊 大型作戰（裝備研發素材優先模式）</h2>
+        <div class="btn-row" style="margin-bottom:10px;">
+          <button type="button" class="btn" onclick="applyOpsiStyle('save')">🌱 省資源</button>
+          <button type="button" class="btn primary" onclick="applyOpsiStyle('balanced')">⚖️ 平衡</button>
+          <button type="button" class="btn success" onclick="applyOpsiStyle('push')">🚀 衝進度</button>
+        </div>
+        <div class="muted" style="margin-bottom:8px;">先選一種玩法風格，再逐項微調；按儲存才生效。</div>
         <div class="form-row"><label>啟用大型作戰代打</label><input type="checkbox" id="cfg_opsi_enabled"></div>
         <div class="form-row"><label>單次最長執行時間 (分鐘)</label><input type="number" id="cfg_opsi_max_min" min="5" max="180"></div>
-        <div class="form-row"><label>行動力不足自動使用儲備箱</label><input type="checkbox" id="cfg_opsi_ap_box"></div>
+        <div class="form-row"><label>行動力不足自動使用能源補給箱</label><input type="checkbox" id="cfg_opsi_ap_box"></div>
+        <div class="form-row"><label>每種能源補給箱至少保留幾個</label><input type="number" id="cfg_opsi_ap_reserve" min="0" max="999"></div>
+        <div class="form-row"><label>交黃幣完成日常任務（補給兌換/塞壬研究，每個約 1000 黃幣）</label><input type="checkbox" id="cfg_opsi_submit_coins"></div>
+        <div class="form-row"><label>單一任務最多交出多少黃幣</label><input type="number" id="cfg_opsi_max_coins" min="0" max="99999" step="500"></div>
+        <div class="form-row"><label>單一任務最多交出幾張特別兌換憑證（海域探索要 20 張，0＝不交）</label><input type="number" id="cfg_opsi_max_tokens" min="0" max="999" step="10"></div>
         <div class="form-row"><label>儲物艙自動使用「適性樣本」拉高適性</label><input type="checkbox" id="cfg_opsi_tuning"></div>
         <div class="form-row"><label>港口搶購裝備研發素材 &amp; 情報每日任務</label><input type="checkbox" id="cfg_opsi_port"></div>
-        <div class="form-row"><label>清理「隱秘海域」（座標記錄儀）</label><input type="checkbox" id="cfg_opsi_obscure"></div>
-        <div class="form-row"><label>清理「深淵海域」（塞壬深淵座標）</label><input type="checkbox" id="cfg_opsi_abyssal"></div>
+        <div class="form-row"><label>清理「隱秘海域」（儲物艙海域座標）</label><input type="checkbox" id="cfg_opsi_obscure"></div>
+        <div class="form-row"><label>清理「深淵海域」（儲物艙塞壬座標，每次 80~100 行動力，艦隊夠強再開）</label><input type="checkbox" id="cfg_opsi_abyssal"></div>
+        <div class="form-row"><label>深淵旗艦打不完時換其他艦隊接力</label><input type="checkbox" id="cfg_opsi_abyssal_relay"></div>
+        <div class="form-row"><label>深淵海域最高侵蝕等級（4~6）</label><input type="number" id="cfg_opsi_abyssal_max" min="4" max="6" step="1"></div>
         <div class="form-row"><label>清理「塞壬要塞」（紅漩渦自動偵測）</label><input type="checkbox" id="cfg_opsi_stronghold"></div>
-        <div class="form-row"><label>優先啟動官方「計劃作戰」自動連刷素材/貓點</label><input type="checkbox" id="cfg_opsi_strategic"></div>
-        <div class="form-row"><label>安全海域備案自律循環</label><input type="checkbox" id="cfg_opsi_safe"></div>
-        <div class="form-row"><label>安全海域目標侵蝕等級 (1~6)</label><input type="number" id="cfg_opsi_corrosion" min="1" max="6"></div>
-        <div class="form-row"><label>安全海域單次最大循環輪數</label><input type="number" id="cfg_opsi_loops" min="1" max="50"></div>
-        <div class="form-row"><label>戰損時嘗試艦隊指令休整</label><input type="checkbox" id="cfg_opsi_repair"></div>
+        <div class="form-row"><label>啟動「計劃作戰」自動壓制新海域（解鎖更多商店商品）</label><input type="checkbox" id="cfg_opsi_strategic"></div>
+        <div class="form-row"><label>沒有新海域可壓制時，改刷安全海域拿素材</label><input type="checkbox" id="cfg_opsi_safe"></div>
+        <div class="form-row"><label>計劃作戰單次最多輪數</label><input type="number" id="cfg_opsi_loops" min="1" max="50"></div>
+        <div class="form-row"><label>艦隊戰損時到港口修理（花黃幣）</label><input type="checkbox" id="cfg_opsi_repair"></div>
+        <div class="form-row"><label>一次修理最多花多少黃幣（0＝不修）</label><input type="number" id="cfg_opsi_repair_max" min="0" step="500"></div>
+        <h3>📋 日常任務順序（↕ 上下拖曳，取消勾選＝不接也不做）</h3>
+        <div id="opsiMissionSortable" class="sortable-list" style="max-height: 300px;"></div>
       </div>
     </div>
   </section>
@@ -471,6 +497,7 @@
         <h2>🧪 軍部研究室（科研）拖曳優先順序</h2>
         <div class="form-row"><label>啟用軍部研究室</label><input type="checkbox" id="cfg_res_enabled"></div>
         <div class="form-row"><label>無前排理想項目時使用每日免費刷新</label><input type="checkbox" id="cfg_res_refresh"></div>
+        <div class="form-row"><label>科研物資保留量（低於就不選，0＝不限制）</label><input type="number" id="cfg_res_coin_keep" min="0" step="1000"></div>
         <div class="muted" style="margin-top:6px;">
           ↕ 直接用滑鼠上下拖曳（或按 ▲▼）排定優先執行順序；取消勾選即排除不選（例如預設不消耗心智魔方）。
         </div>
@@ -585,7 +612,8 @@
             <div class="form-row"><label>啟用普通補給商店自動巡檢購買</label><input type="checkbox" id="cfg_shop_enabled"></div>
             <div class="form-row"><label>軍火商店「外觀裝備箱 / 外觀科技箱」是否購買</label><input type="checkbox" id="cfg_shop_appearance"></div>
             <div class="form-row"><label>絕對避開鑽石（紅尖尖）標價商品</label><input type="checkbox" id="cfg_shop_avoid_gem"></div>
-            <div class="form-row"><label>其他軍火物資欲購關鍵字 (逗號分隔)</label><input type="text" id="cfg_shop_kws" placeholder="心智魔方, 教科書, 心智單元"></div>
+            <div class="form-row"><label>用物資買的商品關鍵字（逗號分隔，留空＝都不買）</label><input type="text" id="cfg_shop_kws" placeholder="心智魔方, 教材, 科技箱T4"></div>
+            <div class="form-row"><label>物資保留量（低於就不買，0＝不限制）</label><input type="number" id="cfg_shop_coin_keep" min="0" step="1000"></div>
           </div>
         </div>
       </div>
@@ -597,7 +625,7 @@
           專為想專心衝「裝備研發」與「+10/+13 裝備強化」的指揮官設計！不會挑沒關係，直接點 <strong>「✨ 一鍵系統推薦」</strong> 即可自動勾選並排好最划算的裝備研發與 T4 金菜掃貨順序；也可以自由上下拖曳排序與勾選微調。
         </div>
         <div class="btn-row" style="margin-bottom:12px;">
-          <button type="button" class="btn primary" onclick="applyOpsiShopPreset('recommended')">✨ 一鍵套用：系統推薦（老萌新裝備強化＆研發）</button>
+          <button type="button" class="btn primary" onclick="applyOpsiShopPreset('recommended')">✨ 一鍵套用：系統推薦（裝備研發優先，先金後紫）</button>
           <button type="button" class="btn success" onclick="applyOpsiShopPreset('endgame_t4')">💎 套用：畢業衝 +13 金菜＆彩圖精省版</button>
           <button type="button" class="btn" onclick="applyOpsiShopPreset('buy_all')">🧹 套用：有限池全搬空（不卡格子）</button>
         </div>
@@ -606,7 +634,9 @@
             <h3>⚙️ 掃貨行為設定</h3>
             <div class="form-row"><label>啟用大世界四港裝備研發掃貨</label><input type="checkbox" id="cfg_opsi_shop_enabled"></div>
             <div class="form-row"><label>自動巡航四大藍港（紐約/利物浦/直布羅陀/聖彼得堡）</label><input type="checkbox" id="cfg_opsi_shop_all_ports"></div>
-            <div class="form-row"><label>單一港口最多採購項數</label><input type="number" id="cfg_opsi_shop_max" min="1" max="30"></div>
+            <div class="form-row"><label>單一港口最多採購幾種（每種一次買到上限）</label><input type="number" id="cfg_opsi_shop_max" min="1" max="30"></div>
+            <div class="form-row"><label>掃貨時至少保留多少黃幣（作戰補給憑證）</label><input type="number" id="cfg_opsi_shop_keep" min="0" max="999999" step="1000"></div>
+            <div class="form-row"><label>用兌換券自動換「檔案座標記錄儀」（800 張，一次一個，打完檔案任務才換下一個）</label><input type="checkbox" id="cfg_opsi_shop_archive"></div>
             <div class="form-row"><label>額外自訂必買材料關鍵字 (逗號分隔)</label><input type="text" id="cfg_opsi_shop_custom" placeholder="例如：高能電池, 實驗合金"></div>
             <div class="muted" style="margin-top:8px;">
               💡 系統會自動略過「已售罄」與「鑽石」商品，代幣不足時也會安全取消並繼續檢查下一項。
@@ -722,6 +752,10 @@ let opsiShopMeta = [];       // [{id, label}]
 let opsiShopRecommended = [];// [id, ...]
 let opsiShopOrder = [];      // [id, ...]
 let opsiShopEnabled = new Set();
+
+let opsiMissionMeta = [];    // [{id, label}]
+let opsiMissionOrder = [];   // [id, ...]
+let opsiMissionDisabled = new Set();
 
 let taskOrderMeta = [];      // [{id, label, desc}]
 let defaultTaskOrder = [];   // [id, ...]
@@ -919,11 +953,12 @@ function applyOpsiShopPreset(preset) {
   opsiShopOrder = [...allIds];
   if (preset === 'recommended') {
     opsiShopEnabled = new Set(opsiShopRecommended);
-    toast('已套用「系統推薦（老萌新裝備強化＆研發專精）」！記得按儲存生效');
+    toast('已套用「系統推薦（裝備研發優先，先金後紫）」！記得按儲存生效');
   } else if (preset === 'endgame_t4') {
     opsiShopEnabled = new Set([
-      'ur_design_plan', 't4_general', 't4_aircraft', 't4_main_gun', 't4_torpedo', 't4_aa_gun',
-      'gear_lab_gold_mat', 'abyssal_logger', 'obscure_logger', 'ap_box'
+      'special_token', 'ur_design_plan', 'top_secret_plan', 'ssr_design_plan', 'gear_lab_gold_mat',
+      'research_crate', 'breakthrough_parts', 't4_general', 't4_aircraft', 't4_main_gun', 't4_torpedo', 't4_aa_gun',
+      'abyssal_logger', 'obscure_logger', 'ap_box'
     ]);
     toast('已套用「畢業衝 +13 金菜＆彩圖精省版」！記得按儲存生效');
   } else if (preset === 'buy_all') {
@@ -931,6 +966,52 @@ function applyOpsiShopPreset(preset) {
     toast('已套用「有限池全搬空模式」！記得按儲存生效');
   }
   renderOpsiShopSortable();
+}
+
+function renderOpsiMissionSortable() {
+  const box = document.getElementById('opsiMissionSortable');
+  const labelMap = Object.fromEntries(opsiMissionMeta.map(x => [x.id, x.label]));
+  box.innerHTML = opsiMissionOrder.map((id, idx) => {
+    const checked = !opsiMissionDisabled.has(id);
+    return `
+      <div class="sortable-item ${checked ? '' : 'disabled-row'}" draggable="true" data-id="${id}">
+        <div class="sortable-left">
+          <span class="drag-handle" title="拖曳調整任務先後">☰</span>
+          <span class="rank-pill">#${idx + 1}</span>
+          <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleOpsiMission('${id}', this.checked)">
+          <span>${escapeHtml(labelMap[id] || id)}</span>
+        </div>
+        <div class="move-btns">
+          <button type="button" class="move-btn" onclick="moveItem(opsiMissionOrder, ${idx}, -1, renderOpsiMissionSortable)">▲</button>
+          <button type="button" class="move-btn" onclick="moveItem(opsiMissionOrder, ${idx}, 1, renderOpsiMissionSortable)">▼</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+  bindDragEvents(box, opsiMissionOrder, renderOpsiMissionSortable);
+}
+
+function toggleOpsiMission(id, checked) {
+  if (checked) opsiMissionDisabled.delete(id);
+  else opsiMissionDisabled.add(id);
+  renderOpsiMissionSortable();
+}
+
+// 玩法風格：只改會花資源的選項，順序與採購清單不動
+const opsiStyles = {
+  save:     { name: '省資源', apBox: false, reserve: 50, coins: false, archive: false, keep: 20000 },
+  balanced: { name: '平衡',   apBox: true,  reserve: 20, coins: false, archive: true,  keep: 10000 },
+  push:     { name: '衝進度', apBox: true,  reserve: 0,  coins: true,  archive: true,  keep: 0 },
+};
+
+function applyOpsiStyle(key) {
+  const s = opsiStyles[key];
+  document.getElementById('cfg_opsi_ap_box').checked = s.apBox;
+  document.getElementById('cfg_opsi_ap_reserve').value = s.reserve;
+  document.getElementById('cfg_opsi_submit_coins').checked = s.coins;
+  document.getElementById('cfg_opsi_shop_archive').checked = s.archive;
+  document.getElementById('cfg_opsi_shop_keep').value = s.keep;
+  toast(`已套用「${s.name}」：補給箱、交黃幣、檔案記錄儀、黃幣保留已調整，記得按儲存生效`);
 }
 
 function moveItem(arr, idx, delta, renderFn) {
@@ -1058,6 +1139,7 @@ async function loadConfig() {
   guildAllItems = meta.guild_items || [];
   opsiShopMeta = meta.opsi_shop_items || [];
   opsiShopRecommended = meta.opsi_shop_recommended || [];
+  opsiMissionMeta = meta.opsi_mission_items || [];
   taskOrderMeta = meta.task_order_items || [];
   defaultTaskOrder = meta.default_task_order || taskOrderMeta.map(x => x.id);
 
@@ -1097,26 +1179,41 @@ async function loadConfig() {
   document.getElementById('cfg_raid_maritime').checked = !!c.daily_raids.targets.maritime_attack;
   document.getElementById('cfg_raid_fierce').checked = !!c.daily_raids.targets.fierce_assault;
   document.getElementById('cfg_raid_supply').checked = !!c.daily_raids.targets.supply_line_disruption;
+  document.getElementById('cfg_raid_armament').checked = c.daily_raids.targets.armament_training ?? true;
+  document.getElementById('cfg_raid_tactical_type').value = c.daily_raids.tactical_type ?? '航空';
+  document.getElementById('cfg_raid_escort_type').value = c.daily_raids.escort_type ?? '火力';
 
   // OpSi
   document.getElementById('cfg_opsi_enabled').checked = !!c.opsi.enabled;
   document.getElementById('cfg_opsi_max_min').value = c.opsi.max_runtime_minutes ?? 45;
   document.getElementById('cfg_opsi_ap_box').checked = !!c.opsi.auto_use_ap_box;
+  document.getElementById('cfg_opsi_submit_coins').checked = c.opsi.submit_coin_missions === true;
+  document.getElementById('cfg_opsi_ap_reserve').value = c.opsi.ap_box_min_reserve ?? 0;
+  document.getElementById('cfg_opsi_max_coins').value = c.opsi.max_coin_submission ?? 3000;
+  document.getElementById('cfg_opsi_max_tokens').value = c.opsi.max_token_submission ?? 0;
+  const omKnown = opsiMissionMeta.map(x => x.id);
+  opsiMissionOrder = (c.opsi.mission_priority || []).filter(id => omKnown.includes(id));
+  omKnown.forEach(id => { if (!opsiMissionOrder.includes(id)) opsiMissionOrder.push(id); });
+  opsiMissionDisabled = new Set(c.opsi.mission_disabled || []);
+  renderOpsiMissionSortable();
   document.getElementById('cfg_opsi_tuning').checked = c.opsi.auto_use_tuning_items !== false;
   document.getElementById('cfg_opsi_port').checked = !!c.opsi.port_missions;
   document.getElementById('cfg_opsi_obscure').checked = !!c.opsi.clear_obscure_zones;
   document.getElementById('cfg_opsi_abyssal').checked = !!c.opsi.clear_abyssal_zones;
+  document.getElementById('cfg_opsi_abyssal_relay').checked = c.opsi.abyssal_fleet_relay !== false;
+  document.getElementById('cfg_opsi_abyssal_max').value = c.opsi.abyssal_max_corrosion ?? 4;
   document.getElementById('cfg_opsi_stronghold').checked = !!c.opsi.clear_stronghold;
   document.getElementById('cfg_opsi_strategic').checked = c.opsi.use_strategic_search !== false;
   document.getElementById('cfg_opsi_safe').checked = !!c.opsi.farm_safe_zone;
-  document.getElementById('cfg_opsi_corrosion').value = c.opsi.safe_zone_corrosion ?? 5;
   document.getElementById('cfg_opsi_loops').value = c.opsi.safe_zone_max_loops ?? 10;
   document.getElementById('cfg_opsi_repair').checked = !!c.opsi.auto_repair_at_port;
+  document.getElementById('cfg_opsi_repair_max').value = c.opsi.repair_max_coins ?? 5000;
 
   // Research sortable
   const resCfg = c.research || {};
   document.getElementById('cfg_res_enabled').checked = !!resCfg.enabled;
   document.getElementById('cfg_res_refresh').checked = !!resCfg.use_free_refresh;
+  document.getElementById('cfg_res_coin_keep').value = resCfg.coin_min_reserve ?? 0;
   const knownIds = researchMeta.map(x => x.id);
   researchOrder = (resCfg.priority_order || []).filter(id => knownIds.includes(id));
   knownIds.forEach(id => { if (!researchOrder.includes(id)) researchOrder.push(id); });
@@ -1179,6 +1276,7 @@ async function loadConfig() {
   document.getElementById('cfg_shop_appearance').checked = !!shop.buy_appearance_box;
   document.getElementById('cfg_shop_avoid_gem').checked = shop.avoid_gem_items !== false;
   document.getElementById('cfg_shop_kws').value = (shop.buy_keywords || []).join(', ');
+  document.getElementById('cfg_shop_coin_keep').value = shop.coin_min_reserve ?? 0;
 
   // 船塢滿載自動整理
   const dk = c.dock_cleanup || {};
@@ -1205,6 +1303,8 @@ async function loadConfig() {
   document.getElementById('cfg_opsi_shop_enabled').checked = os.enabled !== false;
   document.getElementById('cfg_opsi_shop_all_ports').checked = os.visit_all_four_ports !== false;
   document.getElementById('cfg_opsi_shop_max').value = os.max_purchases_per_port ?? 16;
+  document.getElementById('cfg_opsi_shop_keep').value = os.coin_min_reserve ?? 0;
+  document.getElementById('cfg_opsi_shop_archive').checked = os.auto_buy_archive_logger === true;
   document.getElementById('cfg_opsi_shop_custom').value = (os.custom_buy_keywords || []).join(', ');
   const osKnown = opsiShopMeta.map(x => x.id);
   opsiShopOrder = (os.priority_order || []).filter(id => osKnown.includes(id));
@@ -1252,7 +1352,10 @@ async function saveConfig() {
         maritime_attack: document.getElementById('cfg_raid_maritime').checked,
         fierce_assault: document.getElementById('cfg_raid_fierce').checked,
         supply_line_disruption: document.getElementById('cfg_raid_supply').checked,
-      }
+        armament_training: document.getElementById('cfg_raid_armament').checked,
+      },
+      tactical_type: document.getElementById('cfg_raid_tactical_type').value,
+      escort_type: document.getElementById('cfg_raid_escort_type').value,
     },
     daily_hard: {
       enabled: document.getElementById('cfg_hard_enabled').checked,
@@ -1294,6 +1397,7 @@ async function saveConfig() {
       priority_order: [...researchOrder],
       disabled_types: [...researchDisabled],
       use_free_refresh: document.getElementById('cfg_res_refresh').checked,
+      coin_min_reserve: parseInt(document.getElementById('cfg_res_coin_keep').value || '0', 10),
     },
     pvp: {
       enabled: document.getElementById('cfg_pvp_enabled').checked,
@@ -1313,6 +1417,7 @@ async function saveConfig() {
       buy_appearance_box: document.getElementById('cfg_shop_appearance').checked,
       avoid_gem_items: document.getElementById('cfg_shop_avoid_gem').checked,
       buy_keywords: splitList(document.getElementById('cfg_shop_kws').value),
+      coin_min_reserve: parseInt(document.getElementById('cfg_shop_coin_keep').value || '0', 10),
     },
     dock_cleanup: {
       mode: document.getElementById('cfg_dock_mode').value,
@@ -1338,6 +1443,8 @@ async function saveConfig() {
       enabled: document.getElementById('cfg_opsi_shop_enabled').checked,
       visit_all_four_ports: document.getElementById('cfg_opsi_shop_all_ports').checked,
       max_purchases_per_port: parseInt(document.getElementById('cfg_opsi_shop_max').value || '16', 10),
+      coin_min_reserve: parseInt(document.getElementById('cfg_opsi_shop_keep').value || '0', 10),
+      auto_buy_archive_logger: document.getElementById('cfg_opsi_shop_archive').checked,
       custom_buy_keywords: splitList(document.getElementById('cfg_opsi_shop_custom').value),
       priority_order: [...opsiShopOrder],
       enabled_items: [...opsiShopEnabled],
@@ -1346,16 +1453,24 @@ async function saveConfig() {
       enabled: document.getElementById('cfg_opsi_enabled').checked,
       max_runtime_minutes: parseInt(document.getElementById('cfg_opsi_max_min').value || '45', 10),
       auto_use_ap_box: document.getElementById('cfg_opsi_ap_box').checked,
+      ap_box_min_reserve: parseInt(document.getElementById('cfg_opsi_ap_reserve').value || '0', 10),
+      submit_coin_missions: document.getElementById('cfg_opsi_submit_coins').checked,
+      max_coin_submission: parseInt(document.getElementById('cfg_opsi_max_coins').value || '3000', 10),
+      max_token_submission: parseInt(document.getElementById('cfg_opsi_max_tokens').value || '0', 10),
+      mission_priority: [...opsiMissionOrder],
+      mission_disabled: [...opsiMissionDisabled],
       auto_use_tuning_items: document.getElementById('cfg_opsi_tuning').checked,
       port_missions: document.getElementById('cfg_opsi_port').checked,
       clear_obscure_zones: document.getElementById('cfg_opsi_obscure').checked,
       clear_abyssal_zones: document.getElementById('cfg_opsi_abyssal').checked,
+      abyssal_fleet_relay: document.getElementById('cfg_opsi_abyssal_relay').checked,
+      abyssal_max_corrosion: parseInt(document.getElementById('cfg_opsi_abyssal_max').value || '4', 10),
       clear_stronghold: document.getElementById('cfg_opsi_stronghold').checked,
       use_strategic_search: document.getElementById('cfg_opsi_strategic').checked,
       farm_safe_zone: document.getElementById('cfg_opsi_safe').checked,
-      safe_zone_corrosion: parseInt(document.getElementById('cfg_opsi_corrosion').value || '5', 10),
       safe_zone_max_loops: parseInt(document.getElementById('cfg_opsi_loops').value || '10', 10),
       auto_repair_at_port: document.getElementById('cfg_opsi_repair').checked,
+      repair_max_coins: parseInt(document.getElementById('cfg_opsi_repair_max').value || '0', 10),
     }
   };
   const res = await fetch('/api/config', {

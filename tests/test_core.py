@@ -10,6 +10,7 @@ import threading
 import unittest
 from urllib.request import urlopen
 
+import cv2
 import numpy as np
 
 from al_bot.config import ConfigManager
@@ -27,7 +28,6 @@ from al_bot.game.navigator import (
 )
 from al_bot.game.tasks.daily_hard import detect_campaign_chapter, is_hard_mode_screen, parse_stage_code
 from al_bot.game.tasks.daily_raids import (
-    find_quick_battle_button,
     inspect_daily_raid_card,
     is_daily_raid_carousel,
 )
@@ -48,7 +48,6 @@ from al_bot.game.tasks.dock_cleanup import (
 )
 from al_bot.game.tasks.event_shop import should_buy_event_item
 from al_bot.game.tasks.meta_assist import MetaCandidate, parse_meta_level, pick_best_meta_candidate
-from al_bot.game.tasks.opsi import score_port_shop_item
 from al_bot.game.tasks.opsi_shop import (
     classify_opsi_shop_item,
     is_opsi_item_sold_out,
@@ -57,9 +56,13 @@ from al_bot.game.tasks.opsi_shop import (
 from al_bot.game.tasks.pvp import PvpOpponent, choose_pvp_opponent
 from al_bot.game.tasks.research import ResearchCandidate, score_research_project
 from al_bot.vision.matcher import ScreenVision
-from al_bot.vision.ocr import OCRBox
+from al_bot.vision.ocr import OCRBox, OCREngine
 from al_bot.vision.text_norm import normalize_text, text_matches
 from al_bot.web.server import start_web_server
+
+
+def _box(text: str, cx: int, cy: int, half_w: int = 40, half_h: int = 12) -> OCRBox:
+    return OCRBox(text, normalize_text(text), 0.99, cx - half_w, cy - half_h, cx + half_w, cy + half_h)
 
 
 class _FakeDevice:
@@ -353,17 +356,7 @@ class TestCoreModules(unittest.TestCase):
             self.assertTrue(mgr2.get("event_shop", "buy_appearance_box"))
             self.assertEqual(mgr2.get("dock_cleanup", "mode"), "auto_clean")
 
-    def test_opsi_port_shop_gear_lab_priority_and_main_page_popup_guard(self) -> None:
-        # 裝備研發設計圖 > 行動力箱/座標記錄儀 > T4金菜強化部件 > 已售罄/鑽石(0)
-        s_ur = score_port_shop_item("彩設計圖・裝備研發")
-        s_ap = score_port_shop_item("行動力儲備箱")
-        s_t4 = score_port_shop_item("通用強化部件 T4")
-        s_sold = score_port_shop_item("彩設計圖 已售罄")
-        self.assertGreater(s_ur, s_ap)
-        self.assertGreater(s_ap, s_t4)
-        self.assertGreater(s_t4, 0)
-        self.assertEqual(s_sold, 0)
-
+    def test_main_page_popup_guard(self) -> None:
         # 確認公告彈窗存在時，is_main_page 必定回傳 False，不會跳過關閉公告
         dev = _FakeDevice()
         vis = ScreenVision()
@@ -388,6 +381,27 @@ class TestCoreModules(unittest.TestCase):
         self.assertEqual(classify_opsi_shop_item("通用強化部件 T4"), "t4_general")
         self.assertEqual(classify_opsi_shop_item("艦載機強化部件 T4"), "t4_aircraft")
         self.assertEqual(classify_opsi_shop_item("塞壬深淵座標記錄儀"), "abyssal_logger")
+        self.assertEqual(classify_opsi_shop_item("海域座標記錄.."), "obscure_logger")
+        for gold in ("超空泡發生器", "可塑性機械臂", "奈米陶瓷鋁合..", "結晶化熱強鋼"):
+            self.assertEqual(classify_opsi_shop_item(gold), "gear_lab_gold_mat")
+        self.assertEqual(classify_opsi_shop_item("META結晶"), "meta_crystal")
+        for name, price, item_id in (
+            ("機密實驗計劃", 100, "top_secret_plan"), ("裝備研發圖紙..", 50, "ssr_design_plan"),
+            ("裝備研發圖紙..", 300, "ur_design_plan"), ("裝備研發圖紙UR型", 300, "ur_design_plan"),
+            ("裝備研發物資..", 5, "research_crate_low"), ("裝備研發物資..", 20, "research_crate"),
+            ("裝備研發物資..", None, "research_crate_low"), ("裝備研發物資箱T3", 20, "research_crate"),
+            ("常規實驗計劃", 20, "regular_plan"), ("試作型突破部..", 100, "breakthrough_parts"),
+            ("未知裝備部件..", 20, "t4_general"), ("特別兌換憑證", 100, "special_token"),
+            ("META通用戰術教材T1", 1, "meta_crystal"),
+        ):
+            self.assertEqual(classify_opsi_shop_item(name, price), item_id, name)
+        # 推薦順序：先金後紫，同色時裝備研發在裝備強化前面，效能樣本最後
+        order = DEFAULT_OPSI_SHOP_ORDER
+        gold = ("top_secret_plan", "ssr_design_plan", "gear_lab_gold_mat", "research_crate", "t4_general")
+        purple = ("regular_plan", "research_crate_low", "gear_lab_purple_mat", "t3_parts")
+        self.assertLess(max(map(order.index, gold)), min(map(order.index, purple)))
+        self.assertLess(order.index("gear_lab_gold_mat"), order.index("t4_general"))
+        self.assertEqual(OPSI_SHOP_RECOMMENDED_ENABLED[-1], "tuning_sample")
         self.assertEqual(classify_opsi_shop_item("大世界維修箱"), "repair_kit")
 
         sc_custom, id_c = score_opsi_shop_item("高能電池素材", shop_cfg)
@@ -847,6 +861,9 @@ class TestCoreModules(unittest.TestCase):
             def capture(self):
                 return blank
 
+            def look(self):
+                return blank, list(dlg_boxes), None
+
             def handle_common_popups(self, img, boxes):
                 return False
 
@@ -1001,34 +1018,7 @@ class TestCoreModules(unittest.TestCase):
             },
         )
         assert chosen is not None
-        self.assertEqual((chosen.tier, chosen.has_bonus, chosen.cx, chosen.cy), ("purple", True, 259, 470))
-
-    def test_daily_raids_prefers_multi_quick_battle(self) -> None:
-        """實測商船護送展開後同時有『快速挑戰』與『快速挑戰3次』，應優先點多次掃蕩按鈕."""
-        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
-        vis = ScreenVision()
-
-        class _MockOCR:
-            def __init__(self, bxs):
-                self._bxs = bxs
-
-            def find_first(self, image, keywords, roi=None, boxes=None):
-                kws = (keywords,) if isinstance(keywords, str) else tuple(keywords)
-                pool = self._bxs if boxes is None else boxes
-                for b in pool:
-                    if text_matches(b.text, kws):
-                        return b
-                return None
-
-        raid_boxes = [
-            OCRBox("挑戰", "挑战", 0.99, 390, 315, 475, 355),
-            OCRBox("快速挑戰", "快速挑战", 0.99, 800, 315, 920, 355),
-            OCRBox("快速挑戰3次", "快速挑战3次", 0.99, 985, 315, 1120, 355),
-        ]
-        vis.ocr = _MockOCR(raid_boxes)  # type: ignore[assignment]
-        btn = find_quick_battle_button(vis, blank, raid_boxes)
-        assert btn is not None
-        self.assertEqual(btn.text, "快速挑戰3次")
+        self.assertEqual((chosen.tier, chosen.has_bonus, chosen.cx, chosen.cy), ("purple", True, 261, 458))
 
     def test_dorm_food_slot_exact_mapping(self) -> None:
         """實測後宅顯示『食物1000..20000』，須精準區分 1000 vs 10000 並點圖示中央."""
@@ -1110,46 +1100,138 @@ class TestCoreModules(unittest.TestCase):
             self.assertEqual(sort_tasks_by_order(["opsi", "research"], ["research", "opsi"]), ["research", "opsi"])
 
     def test_academy_collect_via_shortcut_drawer(self) -> None:
-        """透過母港左側快捷抽屜自動領取海軍食堂 / 合作社 / 大講堂."""
+        """抽屜領取以「數字有沒有消失」判定結果，不可以按過就回報領到."""
         from al_bot.game.tasks.daily_routine import DailyRoutineTask
 
         blank = np.zeros((720, 1280, 3), dtype=np.uint8)
-        drawer_boxes = [
-            OCRBox("海軍食堂", "海军食堂", 0.99, 100, 185, 172, 217),
-            OCRBox("合作社", "合作社", 0.99, 285, 185, 353, 215),
-            OCRBox("大講堂", "大讲堂", 0.99, 455, 185, 521, 217),
+        main_boxes = [
+            _box("出擊", 1160, 540), _box("商店", 125, 677), _box("船塢", 278, 677), _box("生活區", 583, 677),
+            _box("研發", 760, 677), _box("任務", 910, 677), _box("建造", 1060, 677), _box("大艦隊", 1212, 677),
+        ]
+        drawer = [
+            _box("海軍食堂", 138, 179), _box("合作社", 326, 179), _box("大講堂", 500, 179),
+            _box("軍事委託", 126, 271), _box("戰術學院", 127, 413), _box("軍部研究室", 140, 555),
+            _box("前往", 465, 292), _box("前往", 465, 434), _box("前往", 465, 576),
         ]
 
-        class _OCR:
-            def scan(self, image, roi=None):
-                return drawer_boxes
-
-            def find_first(self, image, keywords, roi=None, boxes=None):
-                kws = (keywords,) if isinstance(keywords, str) else tuple(keywords)
-                for b in (drawer_boxes if boxes is None else boxes):
-                    if roi is not None and not (roi[0] <= b.cx <= roi[2] and roi[1] <= b.cy <= roi[3]):
-                        continue
-                    if text_matches(b.text, kws):
-                        return b
-                return None
-
         class _Dev(_FakeDevice):
+            opened = False
+            oil, coin, book = 3600, 324, 0
+
             def screenshot(self):
                 return blank
 
+            def tap(self, x, y, *, label="", **kwargs):
+                super().tap(x, y, label=label)
+                if label.startswith("展開"):
+                    self.opened = True
+                elif label.startswith("關閉快捷"):
+                    self.opened = False
+                elif label == "領取合作社":
+                    self.coin = 0
+
         dev = _Dev()
+
+        class _OCR(OCREngine):
+            def scan(self, image, roi=None):
+                if not dev.opened:
+                    return list(main_boxes)
+                amounts = [(dev.oil, 141), (dev.coin, 314), (dev.book, 480)]
+                return drawer + [_box(str(n), x, 88) for n, x in amounts if n]
+
         vis = ScreenVision()
-        vis.ocr = _OCR()  # type: ignore[assignment]
+        vis.ocr = _OCR()
         nav = GameNavigator(dev, vis, save_error_screenshots=False)  # type: ignore[arg-type]
         nav.return_to_main = lambda max_steps=12: True  # type: ignore[method-assign]
         res = DailyRoutineTask(nav, {"daily_routine": {"academy_collect": True}})._run_academy_collect()
-        self.assertEqual(res, "海軍食堂、合作社、大講堂")
-        labels = [lbl for _, _, lbl in dev.taps]
-        self.assertIn("展開左側快捷抽屜", labels)
-        self.assertIn("領取海軍食堂", labels)
-        self.assertIn("領取合作社", labels)
-        self.assertIn("領取大講堂", labels)
-        self.assertIn("關閉快捷抽屜", labels)
+        self.assertEqual(res, "海軍食堂沒領到(3600，可能已達持有上限)、合作社+324、大講堂已點(沒讀到待領數字)")
+        self.assertIn("關閉快捷抽屜", [lbl for _, _, lbl in dev.taps])
+
+    def test_daily_routine_retries_once_and_reports_failed_steps(self) -> None:
+        from al_bot.game.tasks.daily_routine import DailyRoutineTask
+
+        cfg = {"daily_routine": {k: False for k in ("academy_collect", "commission", "tactical_class", "dorm")}}
+        nav = GameNavigator(_FakeDevice(), ScreenVision(), save_error_screenshots=False)  # type: ignore[arg-type]
+        nav.return_to_main = lambda max_steps=12: True  # type: ignore[method-assign]
+        task = DailyRoutineTask(nav, cfg)
+        guild = iter(["未進入大艦隊", "後勤提交1次"])
+        task._run_guild = lambda rules: next(guild)  # type: ignore[method-assign]
+        task._run_missions = lambda: "未找到任務頁"  # type: ignore[method-assign]
+        task._run_mail = lambda: "無未讀郵件"  # type: ignore[method-assign]
+        res = task.run()
+        self.assertFalse(res.success)
+        self.assertEqual(res.details["大艦隊"], "後勤提交1次")
+        self.assertIn("任務領獎 未完成", res.summary)
+
+    def test_hard_and_meta_remaining_attempts(self) -> None:
+        """剩餘次數只能讀指定位置；別處的 0/3（例如其他任務進度）不可當成次數用完."""
+        from al_bot.game.tasks.daily_hard import read_hard_remaining
+        from al_bot.game.tasks.meta_assist import read_meta_attempts
+
+        self.assertEqual(read_hard_remaining([_box("0/3", 700, 300), _box("3/3", 116, 690)]), 3)
+        self.assertIsNone(read_hard_remaining([_box("0/3", 700, 300)]))
+        self.assertEqual(read_meta_attempts([_box("挑戰次數", 920, 34), _box("2/3", 1045, 36), _box("0/3", 300, 400)]), 2)
+        self.assertIsNone(read_meta_attempts([_box("0/3", 300, 400)]))
+
+    def test_research_queue_counts_only_finished_items(self) -> None:
+        from al_bot.game.tasks.research import count_finished_queue_items
+
+        titles = [_box(t, x, 339) for t, x in (("小型項目", 198), ("小型項目", 427), ("大型项目", 1110))]
+        status = [_box("進行中", 235, 566), _box("等待進行", 452, 566), _box("等待進行", 1136, 565)]
+        self.assertEqual(count_finished_queue_items(titles + status), 0)
+        self.assertEqual(count_finished_queue_items(titles + status[1:]), 1)
+        self.assertEqual(count_finished_queue_items([]), 0)
+
+    def test_pvp_reads_attempts_and_power_rows(self) -> None:
+        """實機演習頁文字：次數在右上角；戰力只能取主力+先鋒，不可混入等級/名次."""
+        from al_bot.game.tasks.pvp import read_pvp_attempts, scan_pvp_opponents
+
+        boxes = [
+            _box("Lv.108", 280, 92), _box("1297", 254, 352), _box("主力：", 142, 272), _box("11065", 265, 274),
+            _box("先鋒：", 143, 303), _box("13848", 264, 303),
+            _box("9432", 513, 274), _box("11063", 510, 303), _box("1374", 499, 353),
+            _box("14876", 754, 274), _box("1401", 739, 352),  # 第三位先鋒戰力沒讀到
+            _box("2/10", 1185, 152), _box("702", 505, 504), _box("93485", 493, 594),
+        ]
+        self.assertEqual(read_pvp_attempts(boxes), 2)
+        ops = scan_pvp_opponents(boxes)
+        self.assertEqual([(o.slot, o.total_power) for o in ops], [(0, 24913), (1, 20495)])
+        self.assertEqual(choose_pvp_opponent(ops, {"max_enemy_power": 30000, "opponent_strategy": "highest_rank"}).slot, 0)
+        self.assertEqual(choose_pvp_opponent(ops, {"max_enemy_power": 30000}).slot, 1)
+
+    def test_guild_logistics_reads_columns_and_never_submits_t3(self) -> None:
+        """後勤卡是直欄；T3 部件（紫底）、看不出等級、次數為 0 時都不可提交."""
+        from al_bot.game.tasks.daily_routine import (
+            choose_guild_card, read_guild_cards, read_guild_submissions_left,
+        )
+
+        boxes = [
+            _box("今日可完成：0次", 928, 392),
+            _box("物資籌備", 511, 434), _box("材料籌備Ⅲ", 710, 434), _box("材料籌備", 909, 434),
+            _box("提交", 512, 624), _box("提交", 710, 624), _box("提交", 909, 624), _box("已領取", 1156, 637),
+        ]
+        self.assertEqual(read_guild_submissions_left(boxes), 0)
+        self.assertIsNone(read_guild_submissions_left(boxes[1:]))
+
+        def paint(hsv2, hsv3):
+            hsv = np.zeros((720, 1280, 3), dtype=np.uint8)
+            hsv[460:560, 670:750], hsv[460:560, 870:950] = hsv2, hsv3
+            return cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+
+        prio = ["主砲強化部件T2", "物資", "通用強化部件T2"]
+        black = ["心智魔方", "主砲強化部件T3"]
+        purple, blue, murky = (124, 97, 171), (102, 145, 210), (114, 120, 180)
+
+        cards = read_guild_cards(boxes, paint(purple, purple))
+        self.assertEqual([(c.name[:2], c.tier, c.cx) for c in cards], [("物資", None, 512), ("材料", 3, 710), ("材料", 3, 909)])
+        self.assertEqual(choose_guild_card(cards, prio, black).cx, 512)
+        # 藍色 T2 比物資優先；但標題寫 Ⅲ 卻是藍底 -> 矛盾，不採用
+        cards = read_guild_cards(boxes, paint(blue, blue))
+        self.assertIsNone(cards[1].tier)
+        self.assertEqual(choose_guild_card(cards, prio, black).cx, 909)
+        # 看不出等級、清單外的項目都不交
+        cards = read_guild_cards(boxes, paint(murky, murky))
+        self.assertIsNone(choose_guild_card(cards, ["主砲強化部件T2"], black))
 
     def test_group_commission_cards_keeps_running_status_and_oil_range(self) -> None:
         """實測委託卡片高度 ~140px，必須把 Lv.50 標題與下方『進行中』合為同一張卡片."""

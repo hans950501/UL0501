@@ -31,9 +31,9 @@ POS = {
     "main_build": (1064, 677),      # 底部建造（內含退役頁籤）
     "main_guild": (1212, 677),      # 底部大艦隊
     "main_shortcut_tab": (22, 224), # 左側快捷通知抽屜（> 圖示）
-    "shortcut_canteen": (115, 155), # 快捷抽屜「海軍食堂」（石油）
-    "shortcut_merchant": (285, 155),# 快捷抽屜「合作社」（物資）
-    "shortcut_lecture": (455, 155), # 快捷抽屜「大講堂」（艦艇演習數據/經驗書）
+    "shortcut_canteen": (142, 50), # 快捷抽屜「海軍食堂」石油泡泡（點建築本體無效）
+    "shortcut_merchant": (313, 50), # 快捷抽屜「合作社」物資泡泡
+    "shortcut_lecture": (483, 48), # 快捷抽屜「大講堂」經驗書泡泡
     "shortcut_dismiss": (920, 360), # 快捷抽屜右側安全關閉區（避開 x=600 的巡遊/META）
 
     # 船塢篩選與建造退役實測座標
@@ -76,7 +76,6 @@ POS = {
     "campaign_prev_chap": (59, 390),   # 主線左上/左箭頭「上一章」
     "campaign_next_chap": (1237, 390), # 主線右箭頭「下一章」
     "campaign_mode_toggle": (115, 665),# 主線左下「困難/普通」模式切換鈕
-    "sortie_max_btn": (919, 294),      # 連續作戰彈窗「MAX」按鈕
 
     # 後宅常用點位（實測 20261221_0844 影片校準 1280x720）
     "dorm_feed_btn": (255, 655),    # 後宅左下角「食量」按鈕
@@ -87,13 +86,14 @@ POS = {
 
     # META 常用點位（實測 1280x720）
     "main_chat_bar": (1050, 622),   # 母港右下世界頻道跑馬燈（開啟聊天抽屜）
-    "chat_beacon_tab": (1084, 72),  # 聊天抽屜頂部「信標」分頁
+    "chat_beacon_tab": (1111, 46),  # 聊天抽屜頂部「信標」分頁
     "meta_assist_tab": (281, 55),   # 信標列表頂部「世界」分頁
     "meta_start_challenge": (1104, 659), # 信標列表右下「開始挑戰」
     "meta_refresh_btn": (615, 55),  # 信標列表頂部刷新圓箭頭
 
     # 大型作戰（大世界）實測座標
     "opsi_ap_bar": (928, 36),       # 頂部行動力條（MAX:200 下方）
+    "opsi_ap_plus": (945, 36),      # 行動力旁的「+」（補充視窗）
     "opsi_storage": (669, 659),     # 底部「儲物艙」
     "opsi_info": (802, 659),        # 底部「情報」
     "opsi_overview": (1028, 659),   # 底部「作戰總覽」
@@ -122,7 +122,7 @@ ROI_REGIONS = {
     "main_mail_red_dot": (1020, 12, 1088, 60),
     "main_mission_red_dot": (860, 640, 965, 715),
     "main_guild_red_dot": (1160, 640, 1275, 715),
-    "opsi_ap_roi": (860, 12, 980, 56),
+    "opsi_ap_roi": (870, 20, 930, 54),
     "opsi_bottom_right": (1120, 450, 1280, 710),
     "opsi_bottom_menu": (500, 620, 1275, 715),
     "opsi_right_menu": (1120, 220, 1280, 630),
@@ -171,7 +171,7 @@ KW = {
     "raid_maritime_attack": ("海域突進",),
     "raid_fierce_assault": ("斬首行動", "斬首行勤"),
     "raid_supply_line": ("破交作戰",),
-    "quick_battle_multi": ("快速挑戰4次", "快速挑戰3次", "快速挑戰2次"),
+    "raid_armament_training": ("兵裝訓練",),
     "quick_battle": ("快速挑戰", "QUICK BATTLE", "快速作戰", "一鍵掃蕩", "掃蕩"),
     "raid_remaining_zero": ("0/4", "0/3", "0/2", "0/1", "今日次數已用完", "剩餘次數0"),
 
@@ -276,10 +276,8 @@ KW = {
     "opsi_order": ("FLEET", "艦隊指令", "指令"),
     "opsi_repair": ("艦隊休整", "休整", "維修"),
     "opsi_enter_zone": ("進入海域", "前往海域", "移動", "進入"),
-    "opsi_leave_zone": ("離開海域", "退出海域"),
     "opsi_enter_port": ("進入港口",),
     "opsi_port": ("紐約港", "利物浦", "直布羅陀", "聖彼得堡", "港口", "港口補給", "港口商店"),
-    "opsi_port_shop": ("港口補給", "補給商店", "商店"),
     "opsi_port_mission": ("港口任務", "每日任務", "接取", "提交"),
     "opsi_obscure": ("隱秘海域", "塞壬座標記錄儀", "座標記錄儀"),
     "opsi_abyssal": ("深淵海域", "塞壬深淵", "深淵座標"),
@@ -287,5 +285,4 @@ KW = {
     "opsi_safe_zone": ("安全海域", "侵蝕"),
     "opsi_use_item": ("使用", "開啟", "解析", "確認使用"),
     "opsi_ap_box": ("行動力儲備箱", "行動力箱", "行動力補充", "使用行動力"),
-    "opsi_buy": ("購買", "兌換"),
 }

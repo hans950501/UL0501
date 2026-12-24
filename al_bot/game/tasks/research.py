@@ -11,10 +11,12 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
-from al_bot.game.constants import KW, POS, ROI_REGIONS
+from al_bot.game.constants import KW, POS
+from al_bot.game.screen import Screen, find_text
 from al_bot.game.tasks.base import BaseTask, TaskResult
 from al_bot.logger import get_logger
 from al_bot.vision.text_norm import text_matches
@@ -50,9 +52,41 @@ class ResearchCandidate:
     cy: int
 
 
+# 卡片編號開頭就是遊戲的科研種類；編號讀不清楚時用種類名稱判斷
+_SERIES_NAMES: tuple[tuple[str, str], ...] = (
+    ("H", "魔方解析"), ("D", "定向研發"), ("Q", "艦裝解析"), ("E", "試驗品募集"),
+    ("C", "基礎研究"), ("G", "資金募集"), ("T", "研究委託"), ("B", "數據收集"),
+)
+
+
+def research_series(text: str) -> str:
+    """科研種類的英文代號（H/D/Q/E/C/G/T/B）。不能用關鍵字「D-」去比：正規化會去掉「-」，「AWARD」也會符合."""
+    for letter, name in _SERIES_NAMES:
+        if text_matches(text, (name,)):
+            return letter
+    m = re.search(r"(?<![A-Z0-9])([A-Z])\s*-\s*\d{2,3}", text.upper())
+    return m.group(1) if m else ""
+
+
+def research_coin_cost(boxes: list[Any]) -> tuple[int, int] | None:
+    """科研詳情「研發消耗」裡物資的 (持有, 需要)；魔方的需要量是個位數，不會誤認."""
+    for b in boxes:
+        m = re.search(r"(\d{1,6})\s*/\s*(\d{3,5})$", b.text.strip())
+        if m and 780 <= b.cx <= 1120 and 400 <= b.cy <= 485:
+            return int(m.group(1)), int(m.group(2))
+    return None
+
+
+def research_codes(boxes: list[Any]) -> set[str]:
+    """畫面上五張卡的編號，用來確認刷新後真的換了一批."""
+    found = (re.search(r"([A-Z0])-(\d{2,3})", b.text.upper()) for b in boxes if 260 <= b.cy <= 330)
+    return {m.group(2) for m in found if m}
+
+
 def classify_research_project(cand: ResearchCandidate, cfg: dict[str, Any]) -> str:
     """將軍部研究室卡片歸類至標準科研類型 ID."""
     text = cand.text
+    series = research_series(text)
     ur_kws = list(
         cfg.get("ur_ship_keywords")
         or ["腓特烈", "吾妻", "德雷克", "埃吉爾", "白龍", "普利茅斯", "布雷斯特", "決戰方案", "海上傳奇", "DR"]
@@ -67,23 +101,24 @@ def classify_research_project(cand: ResearchCandidate, cfg: dict[str, Any]) -> s
         return "rainbow_project"
 
     # 2. 消耗魔方類（H 系列 / 魔方解析）
-    if text_matches(text, ("心智魔方", "魔方解析", "魔方", "H-")):
+    if series == "H" or text_matches(text, ("心智魔方", "魔方")):
         return "cube_project"
 
     # 3. 彩船研發（DR / 決戰方案 / 彩船名）
-    if text_matches(text, ur_kws):
+    if series in ("D", "") and text_matches(text, ur_kws):
         return "ur_ship"
 
-    # 4. 免費 / 不消耗素材且拿金幣或基礎研究（含 T- 研究委託、G- 資金募集）
-    if text_matches(text, ("免費", "無消耗", "研究委託", "T-", "基礎研究", "數據收集", "資金募集", "G-")):
+    # 4. 免費 / 不消耗素材且拿金幣或基礎研究（含 T- 研究委託、C- 基礎研究、B- 數據收集）
+    # G 系列「資金募集」要花 1500~6000 物資，屬於下面的一般消耗物資研究
+    if series in ("T", "C", "B") or text_matches(text, ("免費", "無消耗")):
         return "free_coin"
 
     # 5. 金船研發（PR / 定向研發 / 金船名）
-    if text_matches(text, ssr_kws) or text_matches(text, ("定向研發", "D-")):
+    if series == "D" or (not series and text_matches(text, ssr_kws)):
         return "ssr_ship"
 
     # 6. 裝備圖紙研究（Q 系列 / 裝備 / 艦裝解析）
-    if text_matches(text, ("裝備", "艦裝", "艦裝解析", "圖紙", "Q-")):
+    if series == "Q" or text_matches(text, ("裝備", "艦裝", "圖紙")):
         return "equipment_project"
 
     # 7. 其他一般物資研究
@@ -108,6 +143,14 @@ def score_research_project(cand: ResearchCandidate, cfg: dict[str, Any]) -> int:
     return 10000 - rank * 1000 + rarity_tiebreak
 
 
+def count_finished_queue_items(boxes: list[Any]) -> int:
+    """隊列詳情裡「有項目、但狀態不是進行中/等待進行」的格數，就是可領獎的數量."""
+    items = sum(1 for b in boxes if 310 <= b.cy <= 370 and text_matches(b.text, ("項目",)))
+    active = sum(1 for b in boxes if b.cy >= 480 and text_matches(b.text, ("進行中", "等待進行")))
+    done = sum(1 for b in boxes if b.cy >= 480 and text_matches(b.text, ("已完成", "研發完成")))
+    return max(done, items - active, 0)
+
+
 class ResearchTask(BaseTask):
     """軍部研究室自動收發科研委託."""
 
@@ -120,66 +163,54 @@ class ResearchTask(BaseTask):
             return TaskResult(self.display_name, True, "設定已停用，略過軍部研究室")
 
         logger.info("開始執行【軍部研究室（科研）】...")
+        popups_before = self.nav.reward_popups
         if not self._enter_research_lab():
             return TaskResult(self.display_name, False, "無法進入軍部研究室")
 
-        claimed = self._claim_completed_research()
+        # 完成的科研會在進門時直接跳獎勵窗，導航途中就關掉了，也要算進領取數
+        claimed = self.nav.reward_popups - popups_before
+        claimed += self._claim_completed_research()
         queue_claimed, queue_full = self._check_research_queue()
         claimed += queue_claimed
 
-        if queue_full:
-            self.nav.return_to_main()
-            msg = f"領取完成 {claimed} 項，目前科研隊列已滿（5/5）"
-            logger.info(msg)
-            return TaskResult(self.display_name, True, msg, actions=claimed)
-
-        picked = self._select_and_start_best(cfg, allow_refresh=bool(cfg.get("use_free_refresh", True)))
+        # 隊列 5/5 時研究室本身仍可再研發 1 項；隊列沒滿就一直補到滿為止
+        started: list[str] = []
+        self._failed_cards: set[str] = set()
+        self._refresh_tried = False
+        allow_refresh = bool(cfg.get("use_free_refresh", True))
+        for _ in range(7):
+            picked, joined = self._select_and_start_best(cfg, allow_refresh=allow_refresh, queue_full=queue_full)
+            if not picked:
+                break
+            started.append(picked)
+            if not joined:
+                break  # 沒進隊列的項目會占住研究室，不能再開下一項
+            _, queue_full = self._check_research_queue()
         self.nav.return_to_main()
-        summary = f"軍部研究室完成：領取 {claimed} 項、新啟動/加入隊列 {picked or '無'}"
+        summary = (
+            f"軍部研究室完成：領取 {claimed} 項、新啟動 {'、'.join(started) if started else '無'}"
+            f"{'（隊列 5/5）' if queue_full else ''}"
+        )
         logger.info(summary)
         return TaskResult(
             name=self.display_name,
             success=True,
             summary=summary,
-            actions=claimed + (1 if picked else 0),
-            details={"claimed": claimed, "started": picked},
+            actions=claimed + len(started),
+            details={"claimed": claimed, "started": started},
         )
 
     def _enter_research_lab(self) -> bool:
-        if not self.nav.return_to_main():
+        if self.nav.open_from_drawer(("軍部研究室", "軍部科研室"), {Screen.RESEARCH}, label="軍部研究室"):
+            return True
+        if not self.nav.open_from_main("研發", POS["main_lab"], {Screen.LAB, Screen.RESEARCH}):
             return False
-        hit = self.nav.find_and_tap(
-            template_name="btn_main_lab",
-            keywords=KW["research_entry"],
-            roi=ROI_REGIONS["bottom_bar"],
-            fallback_pos=POS["main_lab"],
-            timeout=5.0,
-            label="進入研發入口",
-        )
-        if hit is None:
-            return False
-        self.device.sleep(1.5)
-        lab = self.nav.find_and_tap(
-            template_name="btn_research_lab",
-            keywords=KW["research_lab"],
-            fallback_pos=POS["lab_research_room"],
-            timeout=4.5,
-            label="進入軍部科研室",
-        )
-        if lab is None:
-            return False
-        self.device.sleep(1.8)
-        chk_img = self.nav.capture()
-        chk_boxes = self.vision.ocr.scan(chk_img)
-        if self.vision.ocr.find_first(chk_img, ("TASKLIST",), boxes=chk_boxes) is not None:
-            logger.warning("目前停留在任務列表(TASKLIST)而非軍部科研室，已中止避免誤點")
-            self.nav.save_debug_screenshot("research_wrong_page_tasklist", chk_img)
-            return False
-        if self.vision.ocr.find_first(chk_img, KW["research_room_markers"], boxes=chk_boxes) is None:
-            logger.warning("未確認進入軍部科研室畫面，已中止避免在錯誤頁面盲點")
-            self.nav.save_debug_screenshot("research_enter_failed", chk_img)
-            return False
-        return True
+        _, _, state = self.nav.look()
+        if state.screen is Screen.RESEARCH:
+            return True
+        return self.nav.tap_and_expect(
+            POS["lab_research_room"], {Screen.RESEARCH}, label="進入軍部科研室"
+        ) is not None
 
     def _claim_completed_research(self) -> int:
         claimed = 0
@@ -213,14 +244,16 @@ class ResearchTask(BaseTask):
             return 0, False
 
         # 右側垂直「領取獎勵」按鈕
+        # 右側按鈕一直都在（灰色時點了沒反應），所以要真的有完成的格子才點
+        finished = count_finished_queue_items(boxes)
         claim_btn = self.vision.ocr.find_first(img, ("領取獎勵", "領取"), roi=(1080, 120, 1280, 620), boxes=boxes)
-        if claim_btn is not None:
+        if claim_btn is not None and finished:
             self.device.tap(claim_btn.cx, claim_btn.cy, label="領取科研隊列獎勵")
             self.device.sleep(1.4)
             for _ in range(3):
                 self.device.tap(*POS["safe_blank"], label="關閉科研隊列獎勵")
                 self.device.sleep(0.7)
-            claimed += 1
+            claimed += finished
             img = self.nav.capture()
             boxes = self.vision.ocr.scan(img)
 
@@ -250,7 +283,7 @@ class ResearchTask(BaseTask):
             # 同時檢查卡片頂部框色與 AWARD 藍圖框色（D- 定向研發若藍圖為彩框直接判定為彩船研發！）
             rarity = self.vision.classify_rarity_color(img, (x1 + 10, y1 + 10, x2 - 10, y1 + 130))
             award_rarity = self.vision.classify_rarity_color(img, (x1 + 12, 390, (x1 + x2) // 2 + 12, 495))
-            if award_rarity == "rainbow" and text_matches(text, ("定向研發", "D-")):
+            if award_rarity == "rainbow" and research_series(text) == "D":
                 text = f"{text} 決戰方案"
             if text or rarity != "unknown":
                 candidates.append(
@@ -264,81 +297,124 @@ class ResearchTask(BaseTask):
                 )
         return candidates
 
-    def _select_and_start_best(self, cfg: dict[str, Any], *, allow_refresh: bool) -> str:
-        cands = self._scan_candidates()
-        if not cands:
-            logger.warning("軍部研究室未掃描到可選科研卡片")
-            return ""
+    def _select_and_start_best(
+        self, cfg: dict[str, Any], *, allow_refresh: bool, queue_full: bool = False
+    ) -> tuple[str, bool]:
+        """挑最佳科研並開始；回傳 (描述, 是否已加入隊列)，沒有開始則描述為空字串."""
+        _, boxes, state = self.nav.look()
+        if state.screen is not Screen.RESEARCH:
+            logger.warning("目前不在軍部科研室（%s），略過選取", state)
+            return "", False
+        # 隊列滿時開的項目會顯示「等待進行」，同樣占住研究室
+        running = find_text(boxes, ("進行中", "等待進行"), (60, 480, 1220, 640))
+        if running is not None:
+            if queue_full:
+                logger.info("研究室已有進行中的項目且隊列已滿，不需再開")
+                return "", False
+            # 先把進行中的項目移進隊列，空出研究室
+            self.device.tap(running.cx, 350, label="開啟研究室裡的科研")
+            self.device.sleep(1.5)
+            joined = self._join_queue()
+            return ("進行中項目", True) if joined else ("", False)
 
-        scored = [(score_research_project(c, cfg), classify_research_project(c, cfg), c) for c in cands]
+        scored = [
+            (score_research_project(c, cfg), classify_research_project(c, cfg), c)
+            for c in self._scan_candidates()
+            if c.text not in self._failed_cards
+        ]
+        if not scored:
+            logger.warning("軍部研究室未掃描到可選科研卡片")
+            return "", False
         scored.sort(key=lambda item: item[0], reverse=True)
-        best_score, best_type, best_cand = scored[0]
+        best_score, best_type, best = scored[0]
         logger.info(
             "科研候選最高分：%d（類型=%s，槽位#%d，品質=%s，內容=%s）",
-            best_score,
-            best_type,
-            best_cand.index + 1,
-            best_cand.rarity,
-            best_cand.text[:36],
+            best_score, best_type, best.index + 1, best.rarity, best.text[:36],
         )
 
-        # 若最前 3 順位類型都沒出現（分數 < 7500）且允許免費刷新，先刷新一次
-        if best_score < 7500 and allow_refresh:
-            ref = self.nav.find_and_tap(
-                keywords=KW["research_refresh"],
-                roi=(850, 560, 1265, 710),
-                timeout=2.5,
-                label="軍部研究室免費刷新",
-            )
-            if ref:
-                self.device.sleep(1.0)
-                conf = self.nav.find_and_tap(
-                    keywords=KW["confirm"], roi=ROI_REGIONS["dialog_buttons"], timeout=2.0, label="確認刷新科研"
-                )
-                if conf:
-                    self.device.sleep(1.5)
-                    return self._select_and_start_best(cfg, allow_refresh=False)
-
+        # 若最前 3 順位類型都沒出現（分數 < 7500）且今天還能免費刷新，先刷新一次
+        if best_score < 7500 and allow_refresh and not self._refresh_tried and self._refresh_projects(boxes):
+            return self._select_and_start_best(cfg, allow_refresh=False, queue_full=queue_full)
         if best_score < 0:
             logger.info("畫面上所有科研項目皆被排除，略過啟動")
-            return ""
+            return "", False
 
-        self.device.tap(best_cand.cx, best_cand.cy, label=f"選取科研#{best_cand.index + 1}")
+        self.device.tap(best.cx, best.cy, label=f"選取科研#{best.index + 1}")
+        self.device.sleep(1.5)
+        _, boxes, _ = self.nav.look()
+        if any(b.cy >= 480 and text_matches(b.text, ("拆解", "分解裝備", "拆除")) for b in boxes):
+            logger.info("這項科研要拆解裝備才能完成，不選")
+            return self._skip_card(best, cfg, queue_full)
+        cost, keep = research_coin_cost(boxes), int(cfg.get("coin_min_reserve", 0))
+        if cost and keep and cost[0] - cost[1] < keep:
+            logger.info("這項科研要 %d 物資，做了會低於保留量 %d（目前 %d），不選", cost[1], keep, cost[0])
+            return self._skip_card(best, cfg, queue_full)
+        start = find_text(boxes, KW["research_start"], (300, 520, 720, 640))
+        if start is None:
+            logger.warning("科研詳情裡找不到『確認研發』，略過這一項")
+            return self._skip_card(best, cfg, queue_full)
+        self.device.tap(start.cx, start.cy, label="確認研發")
+        self.device.sleep(1.5)
+        if self.nav.confirm_dialogs("開始研發") == "blocked":
+            return self._skip_card(best, cfg, queue_full)
+
+        # 開始成功後按鈕會變成『停止研發 / 加入隊列』；絕不點停止研發
+        self.device.sleep(0.8)
+        _, boxes, _ = self.nav.look()
+        if find_text(boxes, ("停止研發",)) is None and find_text(boxes, KW["research_queue_add"]) is None:
+            logger.warning("按下確認研發後沒有開始，改試下一項")
+            return self._skip_card(best, cfg, queue_full)
+        desc = f"槽位#{best.index + 1}({best_type})"
+        if queue_full:
+            self._close_detail()
+            return desc, False
+        return desc, self._join_queue()
+
+    def _refresh_projects(self, boxes: list[Any]) -> bool:
+        """每日免費刷新。『每日0點後可刷新』這行字不代表今天用過了，所以直接按，以卡片真的換了一批為準."""
+        self._refresh_tried = True
+        btn = find_text(boxes, KW["research_refresh"], (1100, 640, 1280, 710))
+        if btn is None:
+            return False
+        self.device.tap(btn.cx, btn.cy, label="軍部研究室免費刷新")
         self.device.sleep(1.2)
+        if self.nav.confirm_dialogs("刷新科研") == "blocked":
+            return False
+        self.device.sleep(1.5)
+        _, after, state = self.nav.look()
+        if state.screen is not Screen.RESEARCH or research_codes(after) == research_codes(boxes):
+            logger.info("科研卡片沒有換，今天的免費刷新已用過")
+            return False
+        logger.info("已使用今天的科研免費刷新")
+        return True
 
-        detail_img = self.nav.capture()
-        detail_boxes = self.vision.ocr.scan(detail_img)
-        if self.nav.handle_common_popups(detail_img, detail_boxes):
-            self.device.sleep(0.8)
-            detail_img = self.nav.capture()
-            detail_boxes = self.vision.ocr.scan(detail_img)
+    def _skip_card(self, card: ResearchCandidate, cfg: dict[str, Any], queue_full: bool) -> tuple[str, bool]:
+        self._failed_cards.add(card.text)
+        self._close_detail()
+        if len(self._failed_cards) >= 5:
+            return "", False
+        return self._select_and_start_best(cfg, allow_refresh=False, queue_full=queue_full)
 
-        # 絕不點擊「停止研發」；優先點「加入隊列」（若已選中）或「確認研發」（啟動新項目）
-        queue_btn = self.vision.ocr.find_first(detail_img, KW["research_queue_add"], boxes=detail_boxes)
-        if queue_btn is not None:
-            self.device.tap(queue_btn.cx, queue_btn.cy, label="加入科研隊列")
+    def _join_queue(self) -> bool:
+        """在詳情頁點『加入隊列』；回傳是否真的加入."""
+        _, boxes, _ = self.nav.look()
+        btn = find_text(boxes, KW["research_queue_add"], (300, 520, 760, 640))
+        if btn is None:
+            self._close_detail()
+            return False
+        self.device.tap(btn.cx, btn.cy, label="加入科研隊列")
+        self.device.sleep(1.2)
+        _, boxes, _ = self.nav.look()
+        full = find_text(boxes, KW["research_queue_full"]) is not None
+        ok = not full and self.nav.confirm_dialogs("加入隊列") != "blocked"
+        self._close_detail()
+        return ok
+
+    def _close_detail(self) -> None:
+        """關閉科研詳情；詳情開著時會看到『研發消耗』."""
+        for _ in range(3):
+            _, boxes, _ = self.nav.look()
+            if find_text(boxes, ("研發消耗", "研發完成條件")) is None:
+                return
+            self.device.tap(*POS["safe_blank"], label="關閉科研詳情")
             self.device.sleep(1.0)
-            after_img = self.nav.capture()
-            after_boxes = self.vision.ocr.scan(after_img)
-            if self.vision.ocr.find_first(after_img, KW["research_queue_full"], boxes=after_boxes) is not None:
-                logger.info("科研隊列已滿，無法再加入隊列")
-                self.device.tap(*POS["safe_blank"], label="關閉科研詳情")
-                return ""
-            return f"槽位#{best_cand.index + 1}({best_type},加入隊列)"
-
-        start = self.nav.find_and_tap(
-            keywords=KW["research_start"],
-            timeout=3.5,
-            label="確認研發",
-        )
-        if start:
-            self.device.sleep(1.0)
-            conf = self.nav.find_and_tap(
-                keywords=KW["confirm"], roi=ROI_REGIONS["dialog_buttons"], timeout=2.5, label="確認開始研究"
-            )
-            if conf:
-                self.device.sleep(1.0)
-            return f"槽位#{best_cand.index + 1}({best_type})"
-        # 未找到按鈕則安全退出詳情頁，避免卡住
-        self.device.tap(*POS["safe_blank"], label="關閉科研詳情")
-        return ""

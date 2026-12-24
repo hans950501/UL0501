@@ -10,10 +10,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from typing import Any
+from typing import Any, Callable
+
+import cv2
+import numpy as np
 
 from al_bot.game.constants import KW, POS, ROI_REGIONS
 from al_bot.game.navigator import detect_dialog_gem_danger
+from al_bot.game.screen import Screen, find_text
 from al_bot.game.tasks.base import BaseTask, TaskResult
 from al_bot.logger import get_logger
 from al_bot.vision.text_norm import normalize_text, text_matches
@@ -138,7 +142,7 @@ def score_commission_card(
     if not norm:
         return 0, False
 
-    always_kws = rules.get("always_pick_keywords") or ["高階科研", "高階", "魔方", "鑽石"]
+    always_kws = rules.get("always_pick_keywords", ["高階科研", "高階", "魔方", "鑽石"]) or []
     is_major = text_matches(card_text, ("高階科研", "高階", "自主訓練", "夜間委託"))
     if text_matches(card_text, always_kws):
         return 10000 + (500 if is_major else 0), is_major
@@ -185,15 +189,43 @@ def score_commission_card(
     return 100, is_major
 
 
-def build_tactical_grid_candidates(boxes: list[Any]) -> list[BookCandidate]:
+def read_book_tier(image: np.ndarray, cx: int, cy: int) -> str | None:
+    """依書框左右兩側的底色判斷教科書等級；空格或看不清楚時回傳 None.
+
+    某種書用完後，後面的書會往前遞補，所以不能用位置推等級。
+    """
+    hues = []
+    # 書本是斜的：左上與右側中段露出底色
+    for x, y in ((cx - 43, cy - 20), (cx + 44, cy + 2)):
+        patch = image[y - 12 : y + 12, x - 3 : x + 3]
+        if patch.size == 0:
+            return None
+        hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV).reshape(-1, 3)
+        vivid = hsv[(hsv[:, 1] > 40) & (hsv[:, 2] > 90)]
+        if len(vivid) < len(hsv) // 2:
+            return None
+        hues.append(float(np.median(vivid[:, 0])))
+    left, right = hues
+    if abs(left - right) > 25:
+        return "rainbow"  # 彩書左青右粉，其他等級兩側同色
+    hue = (left + right) / 2
+    if 12 <= hue <= 36:
+        return "gold"
+    if 116 <= hue <= 150:
+        return "purple"
+    return "blue" if 90 <= hue < 116 else None
+
+
+def build_tactical_grid_candidates(boxes: list[Any], image: np.ndarray | None = None) -> list[BookCandidate]:
     """
     依台服戰術學院實測 2x6 教科書網格（1280x720）建立候選清單：
-    - 上排（cy=358）：T4 彩書（欄 0..2） / T3 金書（欄 3..5）
-    - 下排（cy=470）：T2 紫書（欄 0..2） / T1 藍書（欄 3..5）
+    - 上排（cy=342）：T4 彩書（欄 0..2） / T3 金書（欄 3..5）
+    - 下排（cy=458）：T2 紫書（欄 0..2） / T1 藍書（欄 3..5）
+    有給 image 時以書框顏色為準（位置會因某種書用完而遞補），空格不列入。
     搭配 OCR 讀到的 EXP200% / EXP150% 加成標籤與右下角數量判斷（僅明確讀到 "0" 視為無庫存）。
     """
-    cols = (259, 403, 546, 689, 833, 976)
-    rows = (358, 470)
+    cols = (261, 409, 556, 703, 850, 997)
+    rows = (342, 458)
     bonus_boxes = [
         b for b in boxes
         if text_matches(b.text, KW["tactical_bonus"]) and 280 <= b.cy <= 465
@@ -205,13 +237,18 @@ def build_tactical_grid_candidates(boxes: list[Any]) -> list[BookCandidate]:
                 tier = "rainbow" if c_idx < 3 else "gold"
             else:
                 tier = "purple" if c_idx < 3 else "blue"
+            if image is not None:
+                seen = read_book_tier(image, cx, ry)
+                if seen is None:
+                    continue
+                tier = seen
             has_bonus = any(
                 abs(bb.cx - cx) <= 68 and (ry - 68) <= bb.cy <= (ry - 18)
                 for bb in bonus_boxes
             )
             count = 1
             for b in boxes:
-                if (cx + 4) <= b.cx <= (cx + 58) and (ry + 16) <= b.cy <= (ry + 44):
+                if (cx + 4) <= b.cx <= (cx + 58) and (ry + 16) <= b.cy <= (ry + 50):
                     cleaned = b.text.strip().replace(":", "")
                     if cleaned.isdigit():
                         count = int(cleaned)
@@ -344,6 +381,105 @@ def score_guild_submission(
     return 0
 
 
+@dataclass(frozen=True)
+class GuildCard:
+    """大艦隊後勤的一張籌備卡；tier 為材料等級（1~3），讀不出來時為 None."""
+
+    name: str
+    tier: int | None
+    cx: int
+    cy: int
+
+
+def read_guild_submissions_left(boxes: list[Any]) -> int | None:
+    """讀取「今日可完成：N次」；讀不到回傳 None（不可當成還有次數）."""
+    for b in boxes:
+        m = re.search(r"可完成\D{0,2}(\d+)", b.text)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def read_guild_cards(boxes: list[Any], image: Any = None) -> list[GuildCard]:
+    """後勤三張卡是直欄排列：以『提交』按鈕為準，往上找同一欄的標題."""
+    cards: list[GuildCard] = []
+    for btn in boxes:
+        if btn.norm_text not in ("提交", "捐献") or not 380 <= btn.cx <= 1040 or btn.cy < 560:
+            continue
+        title = next((b for b in boxes if abs(b.cx - btn.cx) <= 70 and 415 <= b.cy <= 455), None)
+        if title is None:
+            continue
+        name = title.text.strip()
+        tier: int | None = None
+        if "材料" in normalize_text(name):
+            # OCR 常把 III 讀漏，等級以圖示底色為準：灰=T1、藍=T2、紫=T3；與標題數字矛盾就不採用
+            tier = _guild_icon_tier(image, btn.cx) if image is not None else None
+            if any(mark in name for mark in ("Ⅲ", "III", "ⅡI", "IⅡ")) and tier != 3:
+                tier = None
+        cards.append(GuildCard(name, tier, btn.cx, btn.cy))
+    return cards
+
+
+def _guild_icon_tier(image: Any, cx: int) -> int | None:
+    import cv2
+    import numpy as np
+
+    patch = image[474:482, cx - 34 : cx + 34]
+    if patch.size == 0:
+        return None
+    hue, sat, _ = (float(np.median(c)) for c in cv2.split(cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)))
+    if sat < 50:
+        return 1
+    # 實測：紫色中位色相 124~131、藍色 102~103；中間地帶一律當作看不出來
+    if 118 <= hue <= 160:
+        return 3
+    if 95 <= hue <= 110:
+        return 2
+    return None
+
+
+_GUILD_PARTS = ("主砲", "魚雷", "防空砲", "艦載機", "通用")
+
+
+def choose_guild_card(
+    cards: list[GuildCard], priority_list: list[str], blacklist: list[str]
+) -> GuildCard | None:
+    """挑選可提交的卡；卡面不寫部件種類，只要該等級有任何一種在黑名單就不交."""
+    best: tuple[int, GuildCard] | None = None
+    for card in cards:
+        if "材料" in normalize_text(card.name):
+            if card.tier is None:
+                logger.info("後勤「%s」看不出等級，不提交", card.name)
+                continue
+            scores = [
+                score_guild_submission(f"{part}強化部件T{card.tier}", priority_list, blacklist)
+                for part in _GUILD_PARTS
+            ]
+            score = None if any(s is None for s in scores) else max(s for s in scores if s is not None)
+        else:
+            score = score_guild_submission(card.name, priority_list, blacklist)
+        if not score:
+            logger.info("後勤「%s」(T%s) 在黑名單或不在清單內，不提交", card.name, card.tier or "-")
+            continue
+        if best is None or score > best[0]:
+            best = (score, card)
+    return best[1] if best else None
+
+
+@dataclass(frozen=True)
+class CommissionChoice:
+    """委託列表上一張可派遣的卡片；page 是從頂端往下捲動的次數."""
+
+    title: str
+    key: str
+    urgent: bool
+    page: int
+    cx: int
+    cy: int
+    score: int
+    is_major: bool
+
+
 # =====================================================================
 # 每日例行任務主類別
 # =====================================================================
@@ -358,55 +494,44 @@ class DailyRoutineTask(BaseTask):
         if not cfg.get("enabled", True):
             return TaskResult(self.display_name, True, "設定已停用，略過每日例行")
 
+        dorm_food = list(cfg.get("dorm_food_priority") or ["海軍咖哩", "皇家料理", "氧氣可樂"])
+        steps: list[tuple[str, str, Callable[[], str]]] = [
+            ("academy_collect", "學院資源領取", self._run_academy_collect),
+            ("commission", "委託收發", lambda: self._run_commission(cfg.get("commission_rules", {}))),
+            ("tactical_class", "戰術學院", lambda: self._run_tactical_class(cfg.get("tactical_rules", {}))),
+            (
+                "dorm",
+                "後宅補糧",
+                lambda: self._run_dorm(food_clicks=int(cfg.get("dorm_food_clicks", 5)), food_priority=dorm_food),
+            ),
+            ("guild", "大艦隊", lambda: self._run_guild(cfg.get("guild_rules", {}))),
+            ("missions", "任務領獎", self._run_missions),
+            ("mail", "郵件領取", self._run_mail),
+        ]
         steps_done: dict[str, str] = {}
-        actions = 0
-
-        if cfg.get("academy_collect", True):
-            res = self._run_academy_collect()
-            steps_done["學院資源領取"] = res
-            actions += 1
-
-        if cfg.get("commission", True):
-            res = self._run_commission(cfg.get("commission_rules", {}))
-            steps_done["委託收發"] = res
-            actions += 1
-
-        if cfg.get("tactical_class", True):
-            res = self._run_tactical_class(cfg.get("tactical_rules", {}))
-            steps_done["戰術學院"] = res
-            actions += 1
-
-        if cfg.get("dorm", True):
-            res = self._run_dorm(
-                food_clicks=int(cfg.get("dorm_food_clicks", 5)),
-                food_priority=list(cfg.get("dorm_food_priority") or ["海軍咖哩", "皇家料理", "氧氣可樂"]),
-            )
-            steps_done["後宅補糧"] = res
-            actions += 1
-
-        if cfg.get("guild", True):
-            res = self._run_guild(cfg.get("guild_rules", {}))
-            steps_done["大艦隊"] = res
-            actions += 1
-
-        if cfg.get("missions", True):
-            res = self._run_missions()
-            steps_done["任務領獎"] = res
-            actions += 1
-
-        if cfg.get("mail", True):
-            res = self._run_mail()
-            steps_done["郵件領取"] = res
-            actions += 1
+        failed: list[str] = []
+        for key, name, func in steps:
+            if not cfg.get(key, True):
+                continue
+            res = func()
+            if res.startswith("未"):
+                # 沒進到頁面多半是動畫或臨時彈窗造成，回母港重來一次通常就好
+                logger.warning("【%s】%s，回母港後重試一次", name, res)
+                self.nav.return_to_main()
+                res = func()
+                if res.startswith("未"):
+                    failed.append(name)
+            steps_done[name] = res
 
         self.nav.return_to_main()
-        summary = "每日例行完成：" + "、".join(f"{k}({v})" for k, v in steps_done.items())
+        head = f"每日例行（{'、'.join(failed)} 未完成）：" if failed else "每日例行完成："
+        summary = head + "、".join(f"{k}({v})" for k, v in steps_done.items())
         logger.info(summary)
         return TaskResult(
             name=self.display_name,
-            success=True,
+            success=not failed,
             summary=summary,
-            actions=actions,
+            actions=len(steps_done) - len(failed),
             details=steps_done,
         )
 
@@ -414,256 +539,266 @@ class DailyRoutineTask(BaseTask):
     # 0. 母港快捷抽屜自動領取：海軍食堂（石油）/ 合作社（物資）/ 大講堂（經驗書）
     # ------------------------------------------------------------------
     def _run_academy_collect(self) -> str:
-        logger.info("【每日例行】展開母港左側快捷抽屜，自動領取海軍食堂 / 合作社 / 大講堂...")
+        logger.info("【每日例行】展開母港左側快捷抽屜，領取海軍食堂 / 合作社 / 大講堂...")
         if not self.nav.return_to_main():
             return "未回到母港"
-
-        self.device.tap(*POS["main_shortcut_tab"], label="展開左側快捷抽屜")
-        self.device.sleep(1.0)
-        img = self.nav.capture()
-        boxes = self.vision.ocr.scan(img)
-        if self.vision.ocr.find_first(img, KW["shortcut_academy_items"], boxes=boxes) is None:
-            logger.warning("左側快捷抽屜未偵測到海軍食堂/合作社/大講堂，安全中止")
-            self.device.tap(*POS["shortcut_dismiss"], label="關閉快捷抽屜")
+        if self.nav.tap_and_expect(POS["main_shortcut_tab"], {Screen.DRAWER}, label="展開左側快捷抽屜") is None:
             return "未開啟快捷抽屜"
 
+        # 實測：要點建築上方的資源泡泡；點到建築本體沒有反應
         targets = [
-            ("海軍食堂", ("海軍食堂", "CANTEEN"), POS["shortcut_canteen"], 20),
-            ("合作社", ("合作社", "P.X."), POS["shortcut_merchant"], 34),
-            ("大講堂", ("大講堂", "LECTURE HALL"), POS["shortcut_lecture"], 33),
+            ("海軍食堂", POS["shortcut_canteen"]),
+            ("合作社", POS["shortcut_merchant"]),
+            ("大講堂", POS["shortcut_lecture"]),
         ]
-        claimed: list[str] = []
-        for label, kws, fallback_xy, x_offset in targets:
-            cur_img = self.nav.capture()
-            cur_boxes = self.vision.ocr.scan(cur_img)
-            hit = self.vision.ocr.find_first(cur_img, kws, roi=(20, 120, 560, 240), boxes=cur_boxes)
-            if hit is not None:
-                tx = max(40, hit.cx - x_offset)
-                ty = max(95, hit.cy - 46)
-            else:
-                tx, ty = fallback_xy
-            self.device.tap(tx, ty, label=f"領取{label}")
-            self.device.sleep(0.85)
-            # 若觸發彈窗（如資源上限或獲得提示），經安全處理；不會點購買/鑽石
-            post_img = self.nav.capture()
-            post_boxes = self.vision.ocr.scan(post_img)
-            if self.nav.handle_common_popups(post_img, post_boxes):
+        results: list[str] = []
+        for label, (bx, by) in targets:
+            _, boxes, state = self.nav.look()
+            if state.screen is not Screen.DRAWER:
+                logger.warning("領取%s前畫面變成 %s，停止領取", label, state)
+                break
+            before = self._read_drawer_amount(boxes, bx)
+            self.device.tap(bx, by, label=f"領取{label}")
+            self.device.sleep(0.7)
+            img, boxes, _ = self.nav.look()
+            capped = find_text(boxes, "達到上限") is not None
+            if self.nav.handle_common_popups(img, boxes):
                 self.device.sleep(0.7)
-            claimed.append(label)
+                _, boxes, _ = self.nav.look()
+            after = self._read_drawer_amount(boxes, bx)
+            if capped:
+                results.append(f"{label}已達上限")
+            elif before and after == before:
+                results.append(f"{label}沒領到({before}，可能已達持有上限)")
+            elif before:
+                results.append(f"{label}+{before - (after or 0)}")
+            else:
+                results.append(f"{label}已點(沒讀到待領數字)")
+            logger.info("快捷抽屜：%s", results[-1])
 
         self.device.tap(*POS["shortcut_dismiss"], label="關閉快捷抽屜")
         self.device.sleep(0.7)
-        return "、".join(claimed) if claimed else "無可領取項目"
+        return "、".join(results) if results else "無可領取項目"
+
+    @staticmethod
+    def _read_drawer_amount(boxes: list[Any], x: int) -> int | None:
+        """讀取抽屜泡泡下方的待領數量（數字常黏著招牌變成「SHO1512」，只取結尾的數字）；沒有數字代表沒有東西可領."""
+        near = (b.text.strip() for b in boxes if abs(b.cx - x) <= 55 and 70 <= b.cy <= 108)
+        return next((int(m.group()) for m in (re.search(r"\d+$", s) for s in near) if m), None)
 
     # ------------------------------------------------------------------
     # 1. 軍事委託收發（高階科研必刷 + 125等自動換人 + 家具幣12+優先 + 石油優先）
     # ------------------------------------------------------------------
     def _run_commission(self, rules: dict[str, Any]) -> str:
         logger.info("【每日例行】開始依自訂規則處理軍事委託...")
-        if not self.nav.return_to_main():
-            return "未回到母港"
-
-        if not self.nav.open_battle_menu():
-            return "無法進入出擊頁"
-
-        hit = self.nav.find_and_tap(
-            template_name="btn_commission",
-            keywords=KW["commission_tab"],
-            roi=(780, 560, 990, 665),
-            fallback_pos=POS["battle_commission"],
-            timeout=5.0,
-            label="進入委託介面",
-        )
-        if hit is None:
-            if not self.nav.return_to_main():
-                return "未回到母港"
-            self.device.tap(*POS["main_shortcut_tab"], label="展開左側快捷欄")
-            self.device.sleep(1.0)
-            hit = self.nav.find_and_tap(
-                keywords=KW["commission_tab"],
-                roi=(0, 80, 480, 620),
-                timeout=4.0,
-                label="快捷欄委託",
-            )
-            if hit is None:
-                return "未找到委託入口"
-
-        self.device.sleep(1.8)
-        chk_img = self.nav.capture()
-        chk_boxes = self.vision.ocr.scan(chk_img)
-        if self.nav.is_battle_menu(chk_img, chk_boxes) or self.nav.is_main_page(chk_img, chk_boxes):
-            logger.warning("點擊委託入口後仍停留在出擊頁/母港，中止委託任務避免誤點")
-            self.nav.save_debug_screenshot("commission_enter_failed", chk_img)
+        self._commission_claims = 0
+        if not self._open_commission_page():
             return "未進入委託頁"
-        claimed = 0
+
+        self._claim_finished_commissions()
         dispatched = 0
-
-        # Step A: 收取所有已完成委託（日常 + 緊急頁籤皆檢查）
-        for tab_kw in (KW["commission_daily"], KW["commission_urgent"]):
-            tab = self.vision.ocr.find_first(self.nav.capture(), tab_kw, roi=(0, 80, 320, 480))
-            if tab:
-                self.device.tap(tab.cx, tab.cy, label=f"切換委託頁籤-{tab.text}")
-                self.device.sleep(0.9)
-            for _ in range(5):
-                img = self.nav.capture()
-                boxes = self.vision.ocr.scan(img)
-                if self.nav.handle_common_popups(img, boxes):
-                    self.device.sleep(0.8)
-                    continue
-                done_btn = self.vision.ocr.find_first(img, ("已完成", "領取"), roi=(260, 100, 1260, 690), boxes=None)
-                if done_btn is None:
+        free: int | None = None
+        failed: set[str] = set()
+        for _ in range(8):
+            free = self._read_free_fleets()
+            if free is None:
+                if not self._open_commission_page():
                     break
-                self.device.tap(done_btn.cx, done_btn.cy, label="收取已完成委託")
-                self.device.sleep(1.4)
-                for _ in range(3):
-                    self.device.tap(*POS["safe_blank"], label="跳過委託結算")
-                    self.device.sleep(0.75)
-                claimed += 1
-
-        # Step B: 掃描緊急與每日委託，依評分規則挑選最佳委託派遣
-        for _ in range(4):
-            img = self.nav.capture()
-            # 實機右上角顯示「可派出艦隊 4/4」（剩餘空位/總欄位）：0/4 才代表已滿！
-            ratio = self.vision.ocr.read_ratio(img, (820, 15, 1180, 90))
-            if ratio and ratio[1] > 0 and ratio[0] <= 0:
-                logger.info("可派出艦隊已用盡（%d/%d），結束派遣", ratio[0], ratio[1])
+                free = self._read_free_fleets()
+            if free is None:
+                logger.warning("讀不到『可派出艦隊』數字，停止派遣")
                 break
-
-            best_choice = self._find_best_commission_across_tabs(rules)
-            if best_choice is None:
-                logger.info("沒有找到符合條件的可派遣空閒委託")
+            if free <= 0:
+                logger.info("可派出艦隊已全部派出")
                 break
-
-            tab_is_urgent, tap_x, tap_y, card_text, score, is_major = best_choice
-            logger.info(
-                "選中最佳委託（分數=%d，限時=%s，高階=%s）：%s",
-                score,
-                tab_is_urgent,
-                is_major,
-                card_text[:40],
-            )
-            self.device.tap(tap_x, tap_y, label="點擊目標委託卡片")
-            self.device.sleep(1.3)
-
-            if self._dispatch_commission_fleet(is_major=is_major, rules=rules):
+            choice = self._find_best_commission(rules, failed)
+            if choice is None:
+                logger.info("還有 %d 隊可派，但列表上沒有可派的委託", free)
+                break
+            logger.info("派遣委託（剩 %d 隊，分數=%d）：%s", free, choice.score, choice.title)
+            if self._dispatch_commission(choice, rules, free):
                 dispatched += 1
             else:
-                self.device.tap(*POS["top_back"], label="取消委託詳情")
-                self.device.sleep(1.0)
+                failed.add(choice.key)
+                logger.warning("委託「%s」沒有派成功，改試下一個", choice.title)
+                if not self._open_commission_page():
+                    break
+        left = "艦隊全數出動" if free == 0 else f"剩{free}隊未派" if free is not None else "未讀到剩餘艦隊"
+        return f"領取{self._commission_claims}/派遣{dispatched}({left})"
+
+    def _open_commission_page(self) -> bool:
+        """優先用快捷抽屜直達委託頁，失敗才走出擊選單."""
+        arrived = {Screen.COMMISSION, Screen.COMMISSION_RESULT, Screen.REWARD}
+        # 有完成的委託時，第一次點入口只會跳結算並留在抽屜，要結算完再進一次
+        for _ in range(3):
+            if not self.nav.open_from_drawer("軍事委託", arrived, label="軍事委託"):
                 break
+            if self._settle_commission_results() is Screen.COMMISSION:
+                return True
+        if not self.nav.open_battle_menu():
+            return False
+        if self.nav.tap_and_expect(POS["battle_commission"], arrived, label="進入委託介面") is None:
+            return False
+        return self._settle_commission_results() is Screen.COMMISSION
 
-        return f"領取{claimed}/派遣{dispatched}"
+    def _settle_commission_results(self) -> Screen:
+        """逐張關閉「委託成功」與「獲得道具」，順便計入領取數；回傳最後停在哪個畫面."""
+        previous: Screen | None = None
+        for _ in range(24):
+            img, boxes, state = self.nav.look()
+            if state.screen is Screen.COMMISSION_RESULT:
+                if previous is not Screen.COMMISSION_RESULT:
+                    self._commission_claims += 1
+                    logger.info("收取完成的委託（第 %d 個）", self._commission_claims)
+                self.device.tap(*POS["safe_blank"], label="關閉委託結算")
+            elif state.screen is Screen.REWARD:
+                self.device.tap(*POS["safe_blank"], label="關閉獲得道具")
+            elif state.screen is Screen.UNKNOWN and previous in (Screen.COMMISSION_RESULT, Screen.REWARD):
+                pass  # 兩張結算之間的過場
+            else:
+                return state.screen
+            if state.screen is not Screen.UNKNOWN:
+                previous = state.screen
+            self.device.sleep(1.2)
+        return state.screen
 
-    def _find_best_commission_across_tabs(
-        self,
-        rules: dict[str, Any],
-    ) -> tuple[bool, int, int, str, int, bool] | None:
-        """掃描緊急委託與日常委託列表，找出評分最高的未進行中委託."""
-        best: tuple[bool, int, int, str, int, bool] | None = None
-        tabs = [(True, KW["commission_urgent"]), (False, KW["commission_daily"])]
+    def _read_free_fleets(self) -> int | None:
+        """讀取右上角「可派出艦隊 X/Y」的 X；不在委託頁時回傳 None."""
+        for _ in range(3):
+            img, boxes, state = self.nav.look()
+            if state.screen is Screen.COMMISSION:
+                for b in boxes:
+                    m = re.fullmatch(r"\s*(\d)\s*/\s*(\d)\s*", b.text)
+                    if m and b.cx >= 980 and b.cy <= 70:
+                        return int(m.group(1))
+            elif not self.nav.handle_common_popups(img, boxes):
+                self.device.tap(*POS["safe_blank"], label="關閉委託結算")
+            self.device.sleep(1.0)
+        return None
 
-        for is_urgent, tab_kw in tabs:
-            img0 = self.nav.capture()
-            tab_btn = self.vision.ocr.find_first(img0, tab_kw, roi=(0, 80, 320, 500))
-            if tab_btn:
-                self.device.tap(tab_btn.cx, tab_btn.cy, label=f"檢視{'限時' if is_urgent else '日常'}委託")
-                self.device.sleep(1.0)
+    def _select_commission_tab(self, urgent: bool) -> bool:
+        """切到「緊急 / 每日」頁籤並捲回最上方."""
+        _, boxes, _ = self.nav.look()
+        tab = find_text(boxes, "緊急" if urgent else "每日", (0, 120, 110, 330))
+        if tab is None:
+            return False
+        self.device.tap(tab.cx, tab.cy, label="委託頁籤-緊急" if urgent else "委託頁籤-每日")
+        self.device.sleep(0.9)
+        self.device.swipe(640, 250, 640, 620, duration_ms=350)
+        self.device.sleep(0.8)
+        return True
 
-            img = self.nav.capture()
-            boxes = self.vision.ocr.scan(img, roi=(150, 90, 1250, 690))
-            cards = group_commission_cards(boxes)
-
-            for row, card_cy in cards:
-                row_text = " ".join(b.text for b in row)
-                if text_matches(row_text, ("進行中", "剩餘時間", "已完成")):
+    def _claim_finished_commissions(self) -> None:
+        for urgent in (False, True):
+            if not self._select_commission_tab(urgent):
+                continue
+            for _ in range(12):
+                _, boxes, state = self.nav.look()
+                if state.screen is not Screen.COMMISSION:
+                    if self._settle_commission_results() is not Screen.COMMISSION:
+                        return
                     continue
-                is_commission_card = text_matches(
-                    row_text,
-                    (
-                        "前往", "小時", "委託", "科研", "石油", "物資", "家具", "魔方",
-                        "自主", "護航", "資源開發", "戰術研發", "OIL", "EXP", "MISSION", "機率獲取",
-                    ),
-                ) or re.search(r"\d{2}:\d{2}:\d{2}", row_text) is not None
-                if not is_commission_card:
-                    continue
-                sc, is_major = score_commission_card(row_text, is_urgent=is_urgent, rules=rules)
-                # 點擊卡片右側「前往」或卡片中央
-                go_box = next((b for b in row if text_matches(b.text, ("前往",))), None)
-                tx = go_box.cx if go_box else 640
-                ty = go_box.cy if go_box else card_cy
-                cand = (is_urgent, tx, ty, row_text, sc, is_major)
-                if best is None or sc > best[4]:
-                    best = cand
+                done = find_text(boxes, ("已完成", "完成"), (150, 90, 1240, 690))
+                if done is None:
+                    break
+                self.device.tap(done.cx, done.cy, label="收取已完成委託")
+                self.device.sleep(1.4)
 
-        # 若最佳結果位於另一個頁籤，先切回該頁籤
-        if best is not None:
-            target_kw = KW["commission_urgent"] if best[0] else KW["commission_daily"]
-            tab_btn = self.vision.ocr.find_first(self.nav.capture(), target_kw, roi=(0, 80, 320, 500))
-            if tab_btn:
-                self.device.tap(tab_btn.cx, tab_btn.cy, label="切回最佳委託頁籤")
+    def _find_best_commission(self, rules: dict[str, Any], failed: set[str]) -> CommissionChoice | None:
+        """掃描兩個頁籤（含往下捲動的部分），找出評分最高、尚未進行的委託."""
+        best: CommissionChoice | None = None
+        for urgent in (True, False):
+            if not self._select_commission_tab(urgent):
+                continue
+            seen: set[str] = set()
+            for page in range(3):
+                choices, all_keys = self._scan_commission_cards(rules, urgent, page)
+                for c in choices:
+                    if c.key not in failed and (best is None or c.score > best.score):
+                        best = c
+                if not all_keys - seen:
+                    break  # 捲到底了
+                seen |= all_keys
+                self.device.swipe(640, 560, 640, 250, duration_ms=500)
                 self.device.sleep(0.9)
         return best
 
-    def _dispatch_commission_fleet(self, *, is_major: bool, rules: dict[str, Any]) -> bool:
-        """
-        執行委託編隊與出發：
-        - 高階科研委託優先按「上次隊伍」
-        - 若隊伍中有人達到設定等級（預設 125 等）自動點該船位換成未滿等艦船
-        """
-        use_last = bool(rules.get("major_use_last_fleet", True))
-        swap_lv = int(rules.get("major_swap_max_level", 125))
-
-        picked_fleet = False
-        if is_major and use_last:
-            last_btn = self.nav.find_and_tap(
-                template_name="btn_commission_last_fleet",
-                keywords=KW["commission_last_fleet"],
-                timeout=2.5,
-                label="選用上次隊伍",
+    def _scan_commission_cards(
+        self, rules: dict[str, Any], urgent: bool, page: int
+    ) -> tuple[list[CommissionChoice], set[str]]:
+        _, boxes, state = self.nav.look()
+        if state.screen is not Screen.COMMISSION:
+            return [], set()
+        area = [b for b in boxes if 150 <= b.cx <= 1240 and 85 <= b.cy <= 700]
+        choices: list[CommissionChoice] = []
+        keys: set[str] = set()
+        for row, cy in group_commission_cards(area):
+            text = " ".join(b.text for b in row)
+            # 限時委託左邊還有一個每秒在變的倒數，要取中間的任務時長，才認得出是同一張
+            time_box = next((b for b in row if b.cx >= 380 and re.search(r"\d{2}:\d{2}:\d{2}", b.text)), None)
+            if time_box is None:
+                continue  # 被畫面邊緣切掉的卡片，捲動後再看
+            title_box = min(
+                (b for b in row if 380 <= b.cx <= 600 and 15 <= time_box.cy - b.cy <= 65 and "MISSION" not in b.text.upper()),
+                key=lambda b: abs(time_box.cy - b.cy - 43),
+                default=None,
             )
-            if last_btn:
-                picked_fleet = True
-                self.device.sleep(1.0)
-
-        if not picked_fleet:
-            rec = self.nav.find_and_tap(
-                template_name="btn_commission_recommend",
-                keywords=KW["commission_recommend"],
-                timeout=3.5,
-                label="一鍵推薦委託編隊",
+            title = title_box.text if title_box else "未知委託"
+            running = text_matches(text, ("進行中", "已完成"))
+            keys.add(f"{title}|{'run' if running else time_box.text}")
+            if running:
+                continue
+            score, is_major = score_commission_card(text, is_urgent=urgent, rules=rules)
+            choices.append(
+                CommissionChoice(title, f"{title}|{time_box.text}", urgent, page, time_box.cx, time_box.cy, score, is_major)
             )
-            if rec is None:
+        return choices, keys
+
+    def _dispatch_commission(self, choice: CommissionChoice, rules: dict[str, Any], free_before: int) -> bool:
+        """重新找到選定的卡片、展開、編隊、開始；以可派出艦隊數減少作為成功依據."""
+        if not self._select_commission_tab(choice.urgent):
+            return False
+        target = None
+        for page in range(4):  # 派出其他委託後順序會變，不能只看當初那一頁
+            cards, _ = self._scan_commission_cards(rules, choice.urgent, page)
+            target = next((c for c in cards if c.key == choice.key), None)
+            if target is not None:
+                break
+            self.device.swipe(640, 560, 640, 250, duration_ms=500)
+            self.device.sleep(0.9)
+        if target is None:
+            logger.info("列表上找不到「%s」了", choice.title)
+            return False
+        self.device.tap(target.cx, target.cy, label=f"展開委託-{target.title}")
+        self.device.sleep(1.3)
+
+        # 高階委託先用上次陣容，成員被占用而派不出去時再改用推薦
+        use_last = choice.is_major and bool(rules.get("major_use_last_fleet", True))
+        for mode in (("上次陣容", "推薦") if use_last else ("推薦",)):
+            _, boxes, _ = self.nav.look()
+            btn = find_text(boxes, mode, (820, 200, 1260, 700))
+            if btn is None:
+                logger.info("這種委託沒有「%s」按鈕", mode)
+                continue
+            self.device.tap(btn.cx, btn.cy, label=f"委託編隊-{mode}")
+            self.device.sleep(1.0)
+            swap_lv = int(rules.get("major_swap_max_level", 125))
+            if choice.is_major and swap_lv > 0:
+                self._swap_max_level_ships_in_commission(swap_lv)
+            _, boxes, _ = self.nav.look()
+            start = find_text(boxes, "開始", (960, 200, 1260, 700))
+            if start is None:
+                continue
+            self.device.tap(start.cx, start.cy, label="開始委託")
+            self.device.sleep(1.1)
+            # 可能跳出「需要花費 N 石油」；任何鑽石或付費視窗一律取消
+            if self.nav.confirm_dialogs("開始委託") == "blocked":
                 return False
-            self.device.sleep(1.0)
-
-        # 檢查編隊中是否有艦船達 125 等（僅於高階/經驗委託啟用換人）
-        if is_major and swap_lv > 0:
-            self._swap_max_level_ships_in_commission(swap_lv)
-
-        start = self.nav.find_and_tap(
-            template_name="btn_commission_start",
-            keywords=KW["commission_start"],
-            timeout=3.5,
-            label="開始委託",
-        )
-        if start is None:
-            return False
-        self.device.sleep(1.0)
-
-        img2 = self.nav.capture()
-        boxes2 = self.vision.ocr.scan(img2)
-        danger = detect_dialog_gem_danger(img2, boxes2, self.vision)
-        if danger is not None:
-            logger.warning("委託確認彈窗觸發零鑽石防護（%s），立即取消！", danger)
-            cancel = self.vision.ocr.find_first(img2, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"], boxes=boxes2)
-            if cancel:
-                self.device.tap(cancel.cx, cancel.cy, label="取消危險委託彈窗")
-            return False
-        conf = self.vision.ocr.find_first(img2, KW["confirm"], roi=ROI_REGIONS["dialog_buttons"], boxes=boxes2)
-        if conf:
-            self.device.tap(conf.cx, conf.cy, label="確認開始委託")
-            self.device.sleep(1.0)
-        return True
+            free_now = self._read_free_fleets()
+            if free_now is not None and free_now < free_before:
+                return True
+            logger.info("用「%s」按開始後可派出艦隊沒有減少（%s）", mode, free_now)
+        return False
 
     def _swap_max_level_ships_in_commission(self, max_level: int) -> int:
         """掃描委託編隊欄位，將所有等級 >= max_level（如 125 等）的艦船替換為未滿等艦船."""
@@ -725,21 +860,8 @@ class DailyRoutineTask(BaseTask):
     # ------------------------------------------------------------------
     def _run_tactical_class(self, rules: dict[str, Any]) -> str:
         logger.info("【每日例行】開始依自訂選書規則檢查戰術學院...")
-        # 新版 UI：生活區 -> 學院 (230, 470) -> 戰術學院 (784, 150)
-        if not self._open_living_area_subpage(KW["living_academy"], "學院", fallback_pos=POS["living_academy"]):
-            return "未找到學院入口"
-        self.device.sleep(1.8)
-        hit_tac = self.nav.find_and_tap(
-            template_name="btn_academy_tactical",
-            keywords=KW["tactical_class"],
-            fallback_pos=POS["academy_tactical"],
-            timeout=4.5,
-            label="進入戰術學院",
-        )
-        if hit_tac is None:
-            return "未找到戰術學院"
-
-        self.device.sleep(1.8)
+        if not self._open_tactical_page():
+            return "未進入戰術學院"
         handled = 0
 
         # Step A: 收取已完成的技能訓練，並依規則選擇教科書或換下一艘船
@@ -821,6 +943,16 @@ class DailyRoutineTask(BaseTask):
 
         return f"處理{handled}次"
 
+    def _open_tactical_page(self) -> bool:
+        """優先用快捷抽屜直達；失敗才走生活區 -> 學院 -> 戰術學院."""
+        # 課程結束時一進頁面就會跳續學對話框，所以對話框也算到達
+        arrived = {Screen.TACTICAL, Screen.DIALOG}
+        if self.nav.open_from_drawer("戰術學院", arrived, label="戰術學院"):
+            return True
+        if not self._open_living_area_subpage(KW["living_academy"], "學院", fallback_pos=POS["living_academy"]):
+            return False
+        return self.nav.tap_and_expect(POS["academy_tactical"], arrived, label="進入戰術學院") is not None
+
     def _assign_next_ship_and_book(self, rules: dict[str, Any]) -> bool:
         """從戰術學院選船介面自動挑選下一艘可練技能艦船並依規則套用教科書."""
         img = self.nav.capture()
@@ -856,6 +988,20 @@ class DailyRoutineTask(BaseTask):
             self.device.tap(chosen_skill.cx, chosen_skill.cy, label="選擇未滿級技能")
             self.device.sleep(0.8)
 
+        # 「選擇技能」頁要先按「開始課程」才會進到選書頁
+        for _ in range(3):
+            img, boxes, _ = self.nav.look()
+            if not any(text_matches(b.text, ("選擇技能",)) and b.cy <= 140 for b in boxes):
+                break
+            start = next((b for b in boxes if b.cy >= 560 and text_matches(b.text, KW["tactical_start"])), None)
+            if start is None or detect_dialog_gem_danger(img, boxes, self.vision) is not None:
+                return False
+            self.device.tap(start.cx, start.cy, label="技能選好，進入選書")
+            self.device.sleep(1.5)
+        else:
+            logger.warning("戰術學院停在選擇技能頁，沒有進到選書頁")
+            return False
+
         return self._pick_book_and_start_training(rules)
 
     def _pick_book_and_start_training(self, rules: dict[str, Any]) -> bool:
@@ -878,7 +1024,7 @@ class DailyRoutineTask(BaseTask):
         ) or bool(bonus_boxes)
 
         if in_book_grid:
-            candidates = build_tactical_grid_candidates(boxes)
+            candidates = build_tactical_grid_candidates(boxes, img)
         else:
             book_boxes = [
                 b
@@ -919,7 +1065,9 @@ class DailyRoutineTask(BaseTask):
             self.device.tap(chosen.cx, chosen.cy, label=f"選取{chosen.tier}教科書")
             self.device.sleep(0.8)
         else:
-            logger.info("未偵測到明確教科書列表，嘗試直接確認既有預設技能書")
+            # 遊戲預設選的是最高級的彩書，認不出來時不能直接按開始
+            logger.warning("戰術學院認不出可用的教科書，這次不開始課程")
+            return False
 
         start_btn = self.nav.find_and_tap(
             keywords=KW["tactical_start"] + KW["confirm"],
@@ -985,6 +1133,7 @@ class DailyRoutineTask(BaseTask):
             label="後宅食物選單",
         )
         fed = 0
+        full = False
         used_food = "預設食物"
         if feed_btn is not None:
             self.device.sleep(1.2)
@@ -1018,10 +1167,14 @@ class DailyRoutineTask(BaseTask):
                     if cancel:
                         self.device.tap(cancel.cx, cancel.cy, label="取消後宅購買彈窗")
                     logger.info("後宅存糧已滿或該食物庫存用盡，停止投餵")
+                    fed -= 1  # 這一下沒有餵進去
+                    full = True
                     break
 
             self.device.tap(*POS["safe_blank"], label="關閉食物視窗")
 
+        if full and fed == 0:
+            return "存糧已滿或食物用盡，未投餵"
         return f"{used_food}x{fed}"
 
     # ------------------------------------------------------------------
@@ -1029,107 +1182,81 @@ class DailyRoutineTask(BaseTask):
     # ------------------------------------------------------------------
     def _run_guild(self, rules: dict[str, Any]) -> str:
         logger.info("【每日例行】開始依白名單/黑名單規則檢查大艦隊...")
-        if not self.nav.return_to_main():
-            return "未回到母港"
-        hit = self.nav.find_and_tap(
-            template_name="btn_main_guild",
-            keywords=KW["guild_entry"],
-            roi=ROI_REGIONS["bottom_bar"],
-            fallback_pos=POS["main_guild"],
-            timeout=5.0,
-            label="進入大艦隊",
-        )
-        if hit is None:
-            return "未找到大艦隊"
-        self.device.sleep(2.0)
+        if not self.nav.open_from_main("大艦隊", POS["main_guild"], {Screen.GUILD}):
+            return "未進入大艦隊"
 
         priority_list = list(rules.get("submit_priority") or ["物資", "T1", "一般部件"])
-        blacklist = list(rules.get("submit_blacklist") or ["石油", "T3", "魔方", "心智"])
-        actions = 0
+        blacklist = list(rules.get("submit_blacklist", ["石油", "T3", "魔方", "心智"]) or [])
+        notes: list[str] = []
 
-        logistics = self.nav.find_and_tap(
-            keywords=KW["guild_logistics"],
-            roi=(0, 380, 150, 540),
-            fallback_pos=POS["guild_logistics_tab"],
-            timeout=4.0,
-            label="大艦隊後勤",
-        )
-        if logistics:
-            self.device.sleep(1.3)
-            # 先收免費補給領獎
-            for _ in range(2):
-                img = self.nav.capture()
-                boxes = self.vision.ocr.scan(img)
-                if self.nav.handle_common_popups(img, boxes):
-                    continue
-                claim = self.vision.ocr.find_first(img, ("領取", "一鍵領取"), boxes=boxes)
-                if claim is None:
-                    break
-                self.device.tap(claim.cx, claim.cy, label="領取大艦隊補給")
-                self.device.sleep(1.1)
-                actions += 1
-
-            # 篩選後勤提交任務：排除黑名單，優先點白名單
-            for _ in range(3):
-                img = self.nav.capture()
-                full_boxes = self.vision.ocr.scan(img)
-                if self.nav.handle_common_popups(img, full_boxes):
-                    self.device.sleep(0.8)
-                    continue
-                boxes = [b for b in full_boxes if 140 <= b.cx <= 1220 and 140 <= b.cy <= 640]
-                submit_btns = self.vision.ocr.find_all(img, ("提交", "捐獻"), boxes=boxes)
-                if not submit_btns:
-                    break
-
-                best_btn = None
-                best_score = -1
-                best_desc = ""
-                for sbtn in submit_btns:
-                    # 收集按鈕同列附近（y ± 75px）的文字作為該提交項目描述
-                    nearby_text = " ".join(
-                        b.text for b in boxes if abs(b.cy - sbtn.cy) <= 75 and b.cx <= sbtn.cx + 120
-                    )
-                    sc = score_guild_submission(nearby_text, priority_list, blacklist)
-                    if sc is None:
-                        logger.info("大艦隊後勤略過黑名單項目：%s", nearby_text[:40])
-                        continue
-                    if sc > best_score:
-                        best_score = sc
-                        best_btn = sbtn
-                        best_desc = nearby_text
-
-                if best_btn is None:
-                    logger.info("大艦隊後勤所有提交項皆屬黑名單，已安全跳過")
-                    break
-
-                logger.info("大艦隊後勤提交允許項目（權重=%d）：%s", best_score, best_desc[:40])
-                self.device.tap(best_btn.cx, best_btn.cy, label="大艦隊後勤提交")
-                self.device.sleep(1.1)
-                conf = self.nav.find_and_tap(keywords=KW["confirm"], roi=ROI_REGIONS["dialog_buttons"], timeout=2.0, label="確認後勤提交")
-                if conf:
-                    self.device.sleep(0.9)
-                actions += 1
+        self.device.tap(*POS["guild_logistics_tab"], label="大艦隊後勤")
+        self.device.sleep(1.5)
+        if self._claim_guild_supply():
+            notes.append("領取補給")
+        notes.append(self._submit_guild_logistics(priority_list, blacklist))
 
         if rules.get("do_guild_operation", True):
-            op = self.nav.find_and_tap(
-                keywords=KW["guild_operation"],
-                roi=(0, 580, 150, 715),
-                fallback_pos=POS["guild_operation_tab"],
-                timeout=3.5,
-                label="大艦隊作戰",
+            self.device.tap(*POS["guild_operation_tab"], label="大艦隊作戰")
+            self.device.sleep(1.8)
+            img, boxes, state = self.nav.look()
+            if self.nav.handle_common_popups(img, boxes):
+                self.device.sleep(0.8)
+                _, boxes, state = self.nav.look()
+            btn = next(
+                (b for b in boxes if b.cx >= 150 and b.norm_text in ("领取", "派遣", "参加", "出击")), None
             )
-            if op:
-                self.device.sleep(1.5)
-                img = self.nav.capture()
-                boxes = self.vision.ocr.scan(img)
-                self.nav.handle_common_popups(img, boxes)
-                btn = self.vision.ocr.find_first(img, ("領取", "派遣", "參加", "出擊"), boxes=boxes)
-                if btn:
-                    self.device.tap(btn.cx, btn.cy, label="大艦隊作戰操作")
-                    self.device.sleep(1.2)
-                    actions += 1
+            if state.screen is Screen.GUILD and btn is not None:
+                self.device.tap(btn.cx, btn.cy, label=f"大艦隊作戰-{btn.text}")
+                self.device.sleep(1.2)
+                self.nav.confirm_dialogs("大艦隊作戰")
+                notes.append(f"作戰{btn.text}")
+        return "、".join(notes)
 
-        return f"操作{actions}次"
+    def _claim_guild_supply(self) -> bool:
+        """右下角補給：只有按鈕寫『領取』才點（『已領取』點下去會打開機率說明）."""
+        _, boxes, _ = self.nav.look()
+        btn = next((b for b in boxes if b.cx >= 1050 and b.cy >= 580 and b.norm_text == "领取"), None)
+        if btn is None:
+            return False
+        self.device.tap(btn.cx, btn.cy, label="領取大艦隊補給")
+        self.device.sleep(1.3)
+        img, boxes, _ = self.nav.look()
+        self.nav.handle_common_popups(img, boxes)
+        self.device.sleep(0.8)
+        return True
+
+    def _submit_guild_logistics(self, priority_list: list[str], blacklist: list[str]) -> str:
+        """依『今日可完成：N次』提交；次數有減少才算成功."""
+        submitted = 0
+        for _ in range(6):
+            img, boxes, state = self.nav.look()
+            if state.screen is not Screen.GUILD:
+                if not self.nav.handle_common_popups(img, boxes):
+                    break
+                self.device.sleep(0.8)
+                continue
+            left = read_guild_submissions_left(boxes)
+            if left is None:
+                return f"後勤提交{submitted}次(讀不到剩餘次數)"
+            if left == 0:
+                return f"後勤提交{submitted}次(今日已用完)"
+            best = choose_guild_card(read_guild_cards(boxes, img), priority_list, blacklist)
+            if best is None:
+                return f"後勤提交{submitted}次(剩{left}次，沒有允許的項目)"
+            logger.info("大艦隊後勤提交：%s（剩 %d 次）", best.name, left)
+            self.device.tap(best.cx, best.cy, label=f"大艦隊後勤提交-{best.name}")
+            self.device.sleep(1.3)
+            if self.nav.confirm_dialogs("後勤提交") == "blocked":
+                return f"後勤提交{submitted}次(確認窗被攔下)"
+            img, boxes, _ = self.nav.look()
+            if self.nav.handle_common_popups(img, boxes):
+                self.device.sleep(0.8)
+                _, boxes, _ = self.nav.look()
+            now = read_guild_submissions_left(boxes)
+            if now is None or now >= left:
+                return f"後勤提交{submitted}次(按了提交但次數沒減少)"
+            submitted += left - now
+        return f"後勤提交{submitted}次"
 
     # ------------------------------------------------------------------
     # 5. 任務一鍵領獎

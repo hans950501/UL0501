@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from al_bot.game.constants import KW, POS, ROI_REGIONS
+from al_bot.game.screen import find_text
 from al_bot.game.tasks.base import BaseTask, TaskResult
 from al_bot.logger import get_logger
 
@@ -39,8 +40,27 @@ def is_hard_mode_screen(boxes, *, frame_size: tuple[int, int] = (1280, 720)) -> 
     return False
 
 
+def read_hard_remaining(boxes) -> int | None:
+    """讀取困難模式左下角「3/3」的今日剩餘次數；讀不到回傳 None."""
+    for b in boxes:
+        if b.cx <= 300 and b.cy >= 590:
+            m = re.search(r"([0-3])\s*/\s*3", b.text)
+            if m:
+                return int(m.group(1))
+    return None
+
+
+def find_multi_sortie_button(boxes):
+    """編隊頁（標題『艦隊選擇』）右下的『連續作戰』按鈕；它不是次數選擇視窗."""
+    if find_text(boxes, ("艦隊選擇",), (60, 90, 420, 150)) is None or find_text(boxes, ("作戰次數",)):
+        return None
+    return find_text(boxes, ("連續作戰",), (740, 540, 990, 620))
+
+
 def is_multiple_sorties_dialog(boxes) -> bool:
     """判斷目前是否顯示『連續作戰（MULTIPLE SORTIES）』次數選擇視窗."""
+    if find_multi_sortie_button(boxes) is not None:
+        return False
     for b in boxes:
         if any(k in b.text for k in ("連續作戰", "作戰次數")):
             return True
@@ -90,12 +110,18 @@ class DailyHardTask(BaseTask):
             return TaskResult(self.display_name, False, f"無法導航至困難第 {target_chap} 章")
 
         # 檢查今日剩餘困難次數
-        img = self.nav.capture()
-        if self.vision.ocr.find_first(img, ("0/3", "今日次數已用完", "剩餘次數0")) is not None:
+        remain = self._read_remaining()
+        if remain is None:
+            self.nav.save_debug_screenshot("daily_hard_remaining_unknown")
+            self.nav.return_to_main()
+            return TaskResult(self.display_name, False, f"困難 {target_stage}：讀不到今日剩餘次數，未出擊")
+        logger.info("困難關卡今日剩餘次數：%d/3", remain)
+        if remain == 0:
             self.nav.return_to_main()
             return TaskResult(self.display_name, True, f"困難 {target_stage} 今日次數已用完（0/3）")
 
-        clears = 0
+        start_remain = remain
+        max_runs = min(max_runs, remain)
         for run_idx in range(max_runs):
             img = self.nav.capture()
             boxes = self.vision.ocr.scan(img)
@@ -104,7 +130,10 @@ class DailyHardTask(BaseTask):
                 img = self.nav.capture()
                 boxes = self.vision.ocr.scan(img)
 
-            if self.vision.ocr.find_first(img, ("0/3", "今日次數已用完"), boxes=boxes) is not None:
+            now = read_hard_remaining(boxes)
+            if now is not None:
+                remain = now
+            if remain == 0:
                 logger.info("困難關卡今日剩餘次數為 0，結束")
                 break
 
@@ -151,7 +180,7 @@ class DailyHardTask(BaseTask):
             self.device.sleep(1.6)
 
             # 若出現「連續作戰」彈窗（不論在立刻前往後或編隊確認後），一律先點 MAX 補滿今日剩餘次數再出擊
-            if not self._confirm_sortie_with_max(target_stage):
+            if not self._confirm_sortie_with_max(target_stage, remain):
                 break
             self.device.sleep(2.5)
 
@@ -163,71 +192,87 @@ class DailyHardTask(BaseTask):
                 self.device.tap(auto_btn.cx, auto_btn.cy, label="困難關卡啟動自律")
 
             if self.nav.wait_battle_finish(timeout_sec=600, expect_continuous=True):
-                # 檢查是否已經由遊戲內連續出擊將今日剩餘次數打完（0/3）
-                after_img = self.nav.capture()
-                after_boxes = self.vision.ocr.scan(after_img)
-                if self.vision.ocr.find_first(after_img, ("0/3", "今日次數已用完"), boxes=after_boxes) is not None:
-                    clears = max_runs
-                    logger.info("困難 %s 連續出擊已完成（今日次數已用完 0/3）", target_stage)
-                    break
-                clears += 1
                 self.device.sleep(2.0)
-                # 跳出「再次前往」時若還要打下一場可以直接點
-                if run_idx + 1 < max_runs:
+                # 以左下角剩餘次數為準；連續作戰可能一次就把次數打完
+                after = self._read_remaining()
+                if after is not None:
+                    if after >= remain:
+                        logger.warning("結算後剩餘次數沒有減少（%d/3），停止", after)
+                        break
+                    remain = after
+                    if remain == 0:
+                        break
+                else:
                     again = self.nav.find_and_tap(keywords=KW["go_again"], timeout=2.5, label="困難再次前往")
-                    if again:
-                        continue
+                    if again is None:
+                        break
             else:
                 break
 
         self.nav.return_to_main()
-        summary = f"每日困難 {target_stage} 完成，共刷取 {clears} 次"
+        clears = max(0, start_remain - remain)
+        summary = f"每日困難 {target_stage}：通關 {clears} 次，剩餘 {remain} 次"
         logger.info(summary)
-        return TaskResult(self.display_name, True, summary, actions=clears, details={"stage": target_stage, "clears": clears})
+        return TaskResult(
+            # 還有次數卻提早停下來就是沒完成，不能因為打過一場就報成功
+            self.display_name, clears >= max_runs or remain == 0, summary, actions=clears,
+            details={"stage": target_stage, "clears": clears, "remain": remain},
+        )
 
-    def _confirm_sortie_with_max(self, target_stage: str) -> bool:
+    def _read_remaining(self) -> int | None:
+        for _ in range(3):
+            img, boxes, _ = self.nav.look()
+            value = read_hard_remaining(boxes)
+            if value is not None:
+                return value
+            self.nav.handle_common_popups(img, boxes)
+            self.device.sleep(1.0)
+        return None
+
+    def _confirm_sortie_with_max(self, target_stage: str, remain: int = 3) -> bool:
         """
         處理出擊前確認流程（含『連續作戰』彈窗）：
         只要看到連續作戰彈窗，先點『MAX』讓遊戲自動調整至今日剩餘上限次數（3/2/1），再點『出擊』。
         """
-        max_clicked = False
-        for _ in range(3):
-            img = self.nav.capture()
-            boxes = self.vision.ocr.scan(img)
+        opened = False
+        for _ in range(6):
+            img, boxes, _ = self.nav.look()
             if self.nav.handle_common_popups(img, boxes):
                 self.device.sleep(0.8)
                 continue
+            multi = find_multi_sortie_button(boxes)
+            if multi is not None:
+                # 編隊頁：剩 2 次以上就開連續作戰，一次打完；只剩 1 次或彈窗打不開就直接出擊
+                if remain > 1 and not opened:
+                    opened = True
+                    self.device.tap(multi.cx, multi.cy, label="開啟連續作戰")
+                    self.device.sleep(1.5)
+                    continue
+                go = find_text(boxes, ("立刻前往",), (980, 540, 1265, 710))
+                if go is None:
+                    return False
+                self.device.tap(go.cx, go.cy, label=f"困難{target_stage}出擊")
+                return True
             if is_multiple_sorties_dialog(boxes):
-                if not max_clicked:
-                    max_btn = self.vision.ocr.find_first(
-                        img, ("MAX",), roi=(700, 200, 1120, 420), boxes=boxes
-                    )
-                    if max_btn is not None:
-                        self.device.tap(max_btn.cx, max_btn.cy, label="連續作戰MAX")
-                    else:
-                        self.device.tap(*POS["sortie_max_btn"], label="連續作戰MAX(座標)")
-                    max_clicked = True
-                    self.device.sleep(0.6)
+                max_btn = next((b for b in boxes if b.text.strip().upper() == "MAX" and b.cy >= 150), None)
+                if max_btn is not None:
+                    self.device.tap(max_btn.cx, max_btn.cy, label="連續作戰MAX")
+                    self.device.sleep(0.8)
                 go = self.nav.find_and_tap(
                     keywords=("出擊", "立刻前往"),
-                    roi=(680, 460, 1180, 710),
+                    roi=(640, 420, 1180, 710),
                     timeout=3.5,
                     label=f"困難{target_stage}連續出擊",
                 )
                 return go is not None
-            # 若為編隊確認頁（尚未彈出連續作戰），先點『立刻前往 / 出擊』再檢查下一畫面是否出現連續作戰
-            go2 = self.nav.find_and_tap(
-                keywords=("立刻前往", "出擊", "前往"),
-                roi=(760, 460, 1265, 710),
-                timeout=3.5,
-                label=f"困難{target_stage}確認出擊",
-            )
-            if go2 is None:
-                return False
+            go = find_text(boxes, ("立刻前往", "出擊", "前往"), (760, 460, 1265, 710))
+            if go is None:
+                self.device.sleep(1.0)
+                continue
+            self.device.tap(go.cx, go.cy, label=f"困難{target_stage}確認出擊")
             self.device.sleep(1.5)
-            chk_img = self.nav.capture()
-            chk_boxes = self.vision.ocr.scan(chk_img)
-            if not is_multiple_sorties_dialog(chk_boxes):
+            _, after, _ = self.nav.look()
+            if find_multi_sortie_button(after) is None and not is_multiple_sorties_dialog(after):
                 return True
         return False
 

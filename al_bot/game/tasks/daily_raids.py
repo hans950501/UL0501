@@ -6,7 +6,7 @@ import re
 from typing import Any
 
 from al_bot.game.constants import KW, POS, ROI_REGIONS
-from al_bot.game.navigator import detect_dialog_gem_danger
+from al_bot.game.screen import Screen, find_text
 from al_bot.game.tasks.base import BaseTask, TaskResult
 from al_bot.logger import get_logger
 from al_bot.vision.text_norm import text_matches
@@ -19,11 +19,63 @@ RAID_CATALOG: list[tuple[str, str, tuple[str, ...]]] = [
     ("maritime_attack", "海域突進", KW["raid_maritime_attack"]),
     ("fierce_assault", "斬首行動", KW["raid_fierce_assault"]),
     ("supply_line_disruption", "破交作戰", KW["raid_supply_line"]),
+    ("armament_training", "兵裝訓練", KW["raid_armament_training"]),
 ]
+
+# 分種類的副本：(設定鍵, 種類)；設定值填其中一種，或填「平均」輪流打
+RAID_STAGE_TYPES: dict[str, tuple[str, tuple[str, ...]]] = {
+    "tactical_training": ("tactical_type", ("航空", "炮擊", "雷擊")),
+    "escort_mission": ("escort_type", ("火力", "空域")),
+}
+
+
+def is_raid_stage_list(boxes) -> bool:
+    """是否在某個副本的關卡列表頁。標題同樣是『每日 DAILYRAID』，差別在右上角有『今日可挑戰次數 N/M』."""
+    return any(b.cx >= 900 and b.cy <= 140 and text_matches(b.text, ("可挑戰次數",)) for b in boxes)
+
+
+def is_raid_stage_expanded(boxes) -> bool:
+    """點開某一關後：其他部分變模糊、標題消失，只剩這一關和『挑戰／快速挑戰』按鈕."""
+    return not is_raid_stage_list(boxes) and any(
+        240 <= b.cy <= 660 and text_matches(b.text, ("挑戰",)) and not text_matches(b.text, ("可挑戰", "每週"))
+        for b in boxes
+    ) and any(
+        # 等級偶爾會讀錯（實機 Lv.95 讀成「.57」），關卡列上的 CHECKPOINTS 也算
+        "checkpoints" in b.text.lower() or (380 <= b.cx <= 480 and re.search(r"lv\D{0,2}\d", b.text, re.IGNORECASE))
+        for b in boxes
+    )
+
+
+def carousel_signature(boxes) -> tuple[str, ...]:
+    """副本選單目前由左到右看得到哪些副本；翻頁前後相同代表沒翻動."""
+    found = [(b.cx, title) for _, title, kws in RAID_CATALOG for b in boxes if text_matches(b.text, kws)]
+    return tuple(f"{title}{cx // 60}" for cx, title in sorted(found))
+
+
+def read_remaining_attempts(boxes) -> int | None:
+    """關卡列表右上角『今日可挑戰次數 3/3』的剩餘次數."""
+    for b in boxes:
+        if b.cx >= 900 and b.cy <= 140 and (m := re.search(r"(\d)\s*/\s*\d\s*$", b.text)):
+            return int(m.group(1))
+    return None
+
+
+def read_raid_stages(boxes) -> list[tuple[int, str, int]]:
+    """關卡列表由上到下的 (等級, 關卡名, 等級標籤的 y)."""
+    stages = []
+    for lv in sorted((b for b in boxes if 370 <= b.cx <= 460 and 120 <= b.cy <= 640), key=lambda b: b.cy):
+        m = re.search(r"lv\D{0,2}(\d{1,3})", lv.text, re.IGNORECASE)
+        if m is None:
+            continue
+        name = next((b.text for b in boxes if 400 <= b.cx <= 620 and 55 <= b.cy - lv.cy <= 105 and len(b.text) >= 3), "")
+        stages.append((int(m.group(1)), name, lv.cy))
+    return stages
 
 
 def is_daily_raid_carousel(boxes) -> bool:
     """判斷目前是否停留在『每日 (DAILYRAID)』橫向副本選擇頁."""
+    if is_raid_stage_list(boxes):
+        return False
     raid_names = 0
     for b in boxes:
         if "DAILYRAID" in b.norm_text.upper() or "DAILYRAID" in b.text.upper().replace(" ", ""):
@@ -60,17 +112,16 @@ def inspect_daily_raid_card(
     return "open"
 
 
-def find_quick_battle_button(vision, img, boxes):
-    """優先回傳『快速挑戰N次』（一次掃光剩餘次數），其次回傳單次『快速挑戰 / 快速作戰』."""
-    multi = vision.ocr.find_first(img, KW["quick_battle_multi"], boxes=boxes)
-    if multi is not None:
-        return multi
-    return vision.find_button(
-        img,
-        template_name="btn_quick_battle",
-        keywords=KW["quick_battle"],
-        ocr_boxes=boxes,
-    )
+def summarize_raids(total: int, done: list[str], missing: list[str], failed: list[str]) -> str:
+    """0 次時要說得出原因：今天打完了、找不到，還是沒打成."""
+    if total == 0 and done and not missing and not failed:
+        return f"每日挑戰：今日開放的副本次數都已用完（{'、'.join(done)}）"
+    summary = f"每日挑戰完成，共掃蕩/通關 {total} 次"
+    if missing:
+        summary += f"（沒找到：{'、'.join(missing)}）"
+    if failed:
+        summary += f"（沒打完：{'、'.join(failed)}）"
+    return summary
 
 
 class DailyRaidsTask(BaseTask):
@@ -98,6 +149,9 @@ class DailyRaidsTask(BaseTask):
         use_quick = bool(cfg.get("use_quick_battle", True))
         max_attempts = int(cfg.get("max_attempts_per_raid", 3))
 
+        missing: list[str] = []
+        used_up: list[str] = []
+        failed: list[str] = []
         for raid_key, raid_title, raid_kw in enabled_raids:
             logger.info("搜尋每日副本：%s", raid_title)
             status = self._locate_and_open_raid(raid_title, raid_kw)
@@ -109,26 +163,33 @@ class DailyRaidsTask(BaseTask):
                 }.get(status, status)
                 logger.info("略過每日副本【%s】：%s", raid_title, reason)
                 completed[raid_title] = 0
+                if status == "done":
+                    used_up.append(raid_title)
+                if status == "not_found":
+                    missing.append(raid_title)
                 continue
 
+            type_key, kinds = RAID_STAGE_TYPES.get(raid_key, ("", ()))
             clears = self._clear_current_raid(
                 raid_title,
                 use_quick_battle=use_quick,
                 max_attempts=max_attempts,
+                stage_type=str(cfg.get(type_key, "") or (kinds[0] if kinds else "")),
+                kinds=kinds,
             )
             completed[raid_title] = clears
+            if self._gave_up:
+                failed.append(raid_title)
             total_clears += clears
 
-            # 只有真的進入內頁才按返回，避免誤把我們從每日列表踢回出擊頁！
-            self.device.tap(*POS["top_back"], label="返回每日挑戰列表")
-            self.device.sleep(1.5)
+            self._back_to_carousel()
 
         self.nav.return_to_main()
-        summary = f"每日挑戰完成，共掃蕩/通關 {total_clears} 次"
+        summary = summarize_raids(total_clears, used_up, missing, failed)
         logger.info(summary)
         return TaskResult(
             name=self.display_name,
-            success=True,
+            success=not failed and len(missing) < len(enabled_raids),
             summary=summary,
             actions=total_clears,
             details={"completed": completed},
@@ -159,14 +220,18 @@ class DailyRaidsTask(BaseTask):
         在每日挑戰橫向卡片清單中尋找指定副本並檢查該卡片本身狀態。
         回傳："entered" | "locked" | "done" | "not_found".
         """
-        for attempt in range(4):
+        last_seen: tuple[str, ...] = ()
+        for _ in range(12):
             img = self.nav.capture()
             boxes = self.vision.ocr.scan(img)
             if self.nav.handle_common_popups(img, boxes):
                 self.device.sleep(0.9)
                 continue
 
-            hit = self.vision.ocr.find_first(img, keywords, boxes=boxes)
+            if is_raid_stage_list(boxes) or is_raid_stage_expanded(boxes):  # 還在別的副本的關卡列表
+                self._back_to_carousel()
+                continue
+            hit = find_text(boxes, keywords)
             if hit is not None:
                 h, w = img.shape[:2]
                 state = inspect_daily_raid_card(boxes, hit, frame_size=(w, h))
@@ -175,126 +240,129 @@ class DailyRaidsTask(BaseTask):
                 logger.info("找到每日副本【%s】(%d, %d)，點擊進入", title, hit.cx, hit.cy)
                 self.device.tap(hit.cx, hit.cy, label=f"進入{title}")
                 self.device.sleep(1.8)
-                chk_img = self.nav.capture()
-                chk_boxes = self.vision.ocr.scan(chk_img)
-                if is_daily_raid_carousel(chk_boxes):
-                    logger.info("點擊【%s】後仍停留在每日列表，略過且不按返回", title)
-                    return "done"
-                return "entered"
+                # 旁邊的卡片第一下只會轉到中間，要再點一次才進得去
+                if is_raid_stage_list(self.nav.look()[1]):
+                    return "entered"
+                continue
 
             if not is_daily_raid_carousel(boxes):
                 logger.warning("目前不在每日副本列表頁，停止滑動搜尋【%s】", title)
                 return "not_found"
 
-            if attempt == 0:
-                # 優先向左翻（點擊 < 箭頭），避免漏掉最左側的「商船護送」
-                self.device.tap(*POS["daily_carousel_left"], label="每日副本向左翻")
-                self.device.swipe(320, 360, 980, 360, duration_ms=420)
-            elif attempt < 3:
-                # 再向右翻檢視右側卡片（破交作戰等）
-                self.device.tap(*POS["daily_carousel_right"], label="每日副本向右翻")
-                self.device.swipe(980, 360, 320, 360, duration_ms=420)
+            # 卡片是循環的，固定往左一張一張翻就能看到全部；箭頭沒反應才改用滑動（兩個一起用會互相抵銷）
+            seen = carousel_signature(boxes)
+            if seen == last_seen:
+                self.device.swipe(500, 360, 760, 360, duration_ms=420)
             else:
-                self.device.swipe(320, 360, 980, 360, duration_ms=420)
-            self.device.sleep(1.0)
+                self.device.tap(*POS["daily_carousel_left"], label="每日副本向左翻")
+            last_seen = seen
+            self.device.sleep(1.2)
         return "not_found"
 
-    def _clear_current_raid(
-        self,
-        title: str,
-        *,
-        use_quick_battle: bool,
-        max_attempts: int,
-    ) -> int:
-        """執行單一每日副本：優先點最高難度並以快速作戰清空剩餘次數."""
-        clears = 0
-        for round_idx in range(max_attempts):
-            img = self.nav.capture()
-            boxes = self.vision.ocr.scan(img)
-            if self.nav.handle_common_popups(img, boxes):
-                self.device.sleep(1.0)
-                img = self.nav.capture()
-                boxes = self.vision.ocr.scan(img)
-
-            # 若誤回每日列表頁，立刻跳出避免讀到別張卡片的 0/3
-            if is_daily_raid_carousel(boxes):
-                logger.warning("副本【%s】偵測到已回到每日列表，結束內頁循環", title)
-                break
-
-            # 檢查今日次數是否已耗盡
-            if self.vision.ocr.find_first(img, KW["raid_remaining_zero"], boxes=boxes) is not None:
-                logger.info("副本【%s】今日剩餘次數為 0，結束此項目", title)
-                break
-
-            # 優先辨識「快速挑戰N次」（一次掃光）或「快速挑戰 / 快速作戰」按鈕
-            if use_quick_battle:
-                qb = find_quick_battle_button(self.vision, img, boxes)
-                if qb is not None:
-                    logger.info("副本【%s】第 %d 次點擊快速挑戰（%s）", title, round_idx + 1, qb.text)
-                    self.device.tap(qb.cx, qb.cy, label=f"{title}-{qb.text}")
-                    self.device.sleep(1.4)
-                    self._confirm_quick_battle_result()
-                    clears += 1
-                    continue
-
-            # 若畫面是難度選擇列表，嘗試點選最高的已解鎖難度（找 Lv. / 挑戰 / 出擊，優先點最上方或最右側）
-            start_btn = self.vision.find_button(
-                img,
-                template_name="btn_raid_start",
-                keywords=("出擊", "立刻前往", "挑戰"),
-                roi=(650, 120, 1260, 690),
-                ocr_boxes=None,
-            )
-            if start_btn is not None:
-                logger.info("副本【%s】進入手動/自律戰鬥（第 %d 次）", title, round_idx + 1)
-                self.device.tap(start_btn.cx, start_btn.cy, label=f"{title}出擊")
-                self.device.sleep(1.8)
-                # 若進入編隊確認頁再點一次出擊
-                confirm_go = self.nav.find_and_tap(
-                    keywords=("出擊", "立刻前往", "確定"),
-                    roi=ROI_REGIONS["right_panel"],
-                    timeout=3.5,
-                    label=f"{title}編隊出擊",
-                )
-                if confirm_go is not None:
-                    self.nav.wait_battle_finish(timeout_sec=180)
-                    clears += 1
-                    continue
-
-            # 嘗試點擊畫面第一個可見的最高難度條目（如 Lv.95），展開快速挑戰3次 / 快速挑戰 / 挑戰
-            if round_idx == 0:
-                top_lv = self.vision.ocr.find_first(img, ("Lv.", "LV."), roi=(350, 150, 1150, 310), boxes=boxes)
-                tx, ty = (top_lv.cx + 90, top_lv.cy + 70) if top_lv is not None else POS["daily_top_difficulty"]
-                logger.info("未直接看到快速挑戰按鈕，點擊最高難度列 (%d, %d) 展開", tx, ty)
-                self.device.tap(tx, ty, label=f"{title}展開最高難度")
-                self.device.sleep(1.1)
-                continue
-            break
-
-        return clears
-
-    def _confirm_quick_battle_result(self) -> None:
-        """處理快速挑戰確認彈窗與獎勵獲得畫面（經過零鑽石防護）."""
-        for _ in range(5):
-            img = self.nav.capture()
-            boxes = self.vision.ocr.scan(img)
-            if self.nav.handle_common_popups(img, boxes):
-                self.device.sleep(0.9)
-                continue
-            confirm = self.vision.ocr.find_first(
-                img, KW["confirm"], roi=ROI_REGIONS["dialog_buttons"], boxes=boxes
-            )
-            if confirm is not None:
-                danger = detect_dialog_gem_danger(img, boxes, self.vision)
-                if danger is not None:
-                    logger.warning("快速挑戰確認彈窗觸發零鑽石防護（%s），立即取消！", danger)
-                    cancel = self.vision.ocr.find_first(
-                        img, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"], boxes=boxes
-                    )
-                    if cancel:
-                        self.device.tap(cancel.cx, cancel.cy, label="取消危險彈窗")
-                    break
-                self.device.tap(confirm.cx, confirm.cy, label="確認快速挑戰")
+    def _back_to_carousel(self) -> None:
+        """只有真的在關卡列表頁才按返回，避免從副本選單被踢回出擊頁."""
+        for _ in range(3):
+            _, boxes, _ = self.nav.look()
+            if is_raid_stage_expanded(boxes):
+                self.device.tap(*POS["safe_blank"], label="收起關卡")
                 self.device.sleep(1.2)
                 continue
-            break
+            if not is_raid_stage_list(boxes):
+                return
+            self.device.tap(*POS["top_back"], label="返回每日挑戰列表")
+            self.device.sleep(1.5)
+
+    def _clear_current_raid(
+        self, title: str, *, use_quick_battle: bool, max_attempts: int, stage_type: str = "", kinds: tuple[str, ...] = ()
+    ) -> int:
+        """
+        打最高等級的關卡直到今日次數用完；以右上角剩餘次數真的減少才算數。
+        同一關打不開（還沒解鎖）或打不贏兩次，就改打低一級的關卡。
+        stage_type 是要打的種類（例如戰術研修的航空/炮擊/雷擊），填「平均」則 kinds 輪流各打一次。
+        """
+        clears = stuck = 0
+        fails: dict[tuple[int, str], int] = {}
+        self._gave_up = True  # 次數用完或打到上限才算正常結束
+        while clears < max_attempts and stuck < 3:
+            boxes = self._settle_to_stage_list()
+            if boxes is None:
+                logger.warning("副本【%s】離開了關卡列表頁，結束此項目", title)
+                break
+            left = read_remaining_attempts(boxes)
+            if left == 0:
+                logger.info("副本【%s】今日次數已用完", title)
+                self._gave_up = False
+                break
+            listed = read_raid_stages(boxes)
+            stages = [s for s in listed if fails.get(s[:2], 0) < 2]
+            if left is None or not stages:
+                stuck += 1
+                if listed and left is not None:
+                    self.device.swipe(640, 560, 640, 260, duration_ms=500)  # 看得到的都打不了，往下找更低等級
+                self.device.sleep(1.0)
+                continue
+            top = max(level for level, _, _ in stages)
+            rotate = stage_type == "平均" and bool(kinds)
+            wanted = kinds[clears % len(kinds)] if rotate else stage_type
+            best = [s for s in stages if s[0] == top]
+            level, name, y = next((s for s in best if wanted and text_matches(s[1], (wanted,))), best[0])
+            stage = (level, name)
+
+            self.device.tap(560, y + 45, label=f"展開關卡-{name or title}")
+            self.device.sleep(1.2)
+            _, opened, _ = self.nav.look()
+            if not is_raid_stage_expanded(opened):
+                fails[stage] = fails.get(stage, 0) + 1
+                continue
+            quick = [b for b in opened if text_matches(b.text, KW["quick_battle"])] if use_quick_battle else []
+            once = rotate or max_attempts - clears < left
+            quick.sort(key=lambda b: bool(re.search(r"\d", b.text)) == once)
+            if quick:
+                self.device.tap(quick[0].cx, quick[0].cy, label=f"{name or title}-{quick[0].text}")
+                self.device.sleep(1.4)
+            else:
+                manual = next((b for b in opened if b.norm_text == "挑战"), None)
+                if manual is None or not self._fight_manually(title, manual):
+                    fails[stage] = fails.get(stage, 0) + 1
+                    continue
+            after = self._settle_to_stage_list()
+            now = read_remaining_attempts(after) if after is not None else None
+            if now is not None and now < left:
+                clears += left - now
+                stuck = 0
+                logger.info("副本【%s】%s 完成 %d 次，剩 %d 次", title, name, left - now, now)
+            else:
+                fails[stage] = fails.get(stage, 0) + 1
+                logger.info("副本【%s】次數沒有減少（%s → %s）", title, left, now)
+        if clears >= max_attempts:
+            self._gave_up = False
+        return clears
+
+    def _fight_manually(self, title: str, button) -> bool:
+        """還沒解鎖快速挑戰的關卡：按挑戰、確認編隊出擊、等自動戰鬥結束."""
+        self.device.tap(button.cx, button.cy, label=f"{title}挑戰")
+        self.device.sleep(1.8)
+        go = self.nav.find_and_tap(
+            keywords=("出擊", "立刻前往"), roi=ROI_REGIONS["right_panel"], timeout=5.0, label=f"{title}編隊出擊"
+        )
+        if go is None:
+            logger.warning("副本【%s】沒有出現編隊出擊頁", title)
+            return False
+        self.nav.wait_battle_finish(timeout_sec=240)
+        return True
+
+    def _settle_to_stage_list(self):
+        """處理快速挑戰的確認與獎勵畫面（經過零鑽石防護），回到關卡列表時回傳該頁文字."""
+        for _ in range(14):
+            img, boxes, state = self.nav.look()
+            if state.screen is Screen.DIALOG:
+                if self.nav.confirm_dialogs("快速挑戰") == "blocked":
+                    return None
+            elif is_raid_stage_list(boxes):
+                return boxes
+            elif is_daily_raid_carousel(boxes):
+                return None
+            elif not self.nav.handle_common_popups(img, boxes):
+                self.device.tap(*POS["safe_blank"], label="關閉挑戰獎勵")
+            self.device.sleep(1.2)
+        return None
