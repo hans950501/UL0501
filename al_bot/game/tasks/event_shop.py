@@ -5,12 +5,15 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import cv2
 import numpy as np
 
-from al_bot.game.constants import KW, POS, ROI_REGIONS
+from al_bot.game.constants import POS, ROI_REGIONS
+from al_bot.game.navigator import detect_dialog_gem_danger
+from al_bot.game.screen import Screen
 from al_bot.game.tasks.base import BaseTask, TaskResult
 from al_bot.logger import get_logger
 from al_bot.vision.text_norm import text_matches
@@ -39,6 +42,25 @@ def has_red_gem_price_icon(image: np.ndarray, cx: int, name_cy: int) -> bool:
     return red_pixels >= 35
 
 
+DEFAULT_BUY_KEYWORDS = ("心智魔方", "教材", "心智單元")
+
+
+def read_shop_coins(boxes: list[Any]) -> int | None:
+    """軍火分頁右上角的物資餘額."""
+    for b in boxes:
+        if 960 <= b.cx <= 1100 and 160 <= b.cy <= 190 and re.fullmatch(r"\d{1,6}", b.text.strip()):
+            return int(b.text)
+    return None
+
+
+def read_item_price(boxes: list[Any], cx: int, name_cy: int) -> int | None:
+    """商品名稱正下方的標價."""
+    for b in boxes:
+        if abs(b.cx - cx) <= 45 and 30 <= b.cy - name_cy <= 72 and re.fullmatch(r"\d{1,6}", b.text.strip()):
+            return int(b.text)
+    return None
+
+
 def should_buy_event_item(item_text: str, cfg: dict[str, Any]) -> bool:
     """
     判斷普通補給商店（軍火商店）商品是否應購買：
@@ -59,7 +81,9 @@ def should_buy_event_item(item_text: str, cfg: dict[str, Any]) -> bool:
     if text_matches(item_text, appearance_kws):
         return bool(cfg.get("buy_appearance_box", False))
 
-    buy_kws = list(cfg.get("buy_keywords") or ["心智魔方", "教科書", "心智單元"])
+    # 清單清空代表「都不買」，不能當成沒設定；繁中服的技能書叫「教材」
+    chosen = cfg.get("buy_keywords")
+    buy_kws = ["教材" if k == "教科書" else k for k in (DEFAULT_BUY_KEYWORDS if chosen is None else chosen) if k]
     return bool(buy_kws and text_matches(item_text, buy_kws))
 
 
@@ -91,6 +115,7 @@ class EventShopTask(BaseTask):
                 self.device.sleep(0.8)
                 continue
 
+            spent = 0  # 這一頁截圖之後已花掉的物資
             for b in boxes:
                 if bought >= max_buys:
                     break
@@ -106,18 +131,31 @@ class EventShopTask(BaseTask):
                     logger.info("略過鑽石標價商品（偵測到紅尖尖圖示）：%s", b.text)
                     continue
 
+                keep = int(cfg.get("coin_min_reserve", 0))
+                if keep:
+                    coins, price = read_shop_coins(boxes), read_item_price(boxes, b.cx, b.cy)
+                    if coins is None or price is None or coins - spent - price < keep:
+                        logger.info("買了會低於物資保留量 %d（餘額 %s、標價 %s），略過：%s", keep, coins, price, b.text)
+                        continue
+                    pending = price
+                else:
+                    pending = 0
+
                 logger.info("軍火補給商店命中可購項目：%s，點擊檢查與購買", b.text)
                 self.device.tap(b.cx, max(160, b.cy - 25), label=f"選購軍火商品-{b.text}")
                 self.device.sleep(1.1)
 
                 # 二次檢查購買確認彈窗，確保不會誤花鑽石
+                # （零鑽石是硬規則，不受 avoid_gem_items 開關影響）
                 dlg_img = self.nav.capture()
-                dlg_boxes = self.vision.ocr.scan(dlg_img, roi=ROI_REGIONS["center_dialog"])
-                if cfg.get("avoid_gem_items", True) and self.vision.ocr.find_first(
-                    dlg_img, ("鑽石", "儲值"), boxes=dlg_boxes
-                ):
-                    logger.warning("偵測到商品需消耗鑽石，安全取消購買！")
-                    self.device.tap(*POS["safe_blank"], label="取消鑽石購買")
+                dlg_full = self.vision.ocr.scan(dlg_img)
+                x1, y1, x2, y2 = ROI_REGIONS["center_dialog"]
+                dlg_boxes = [q for q in dlg_full if x1 <= q.cx <= x2 and y1 <= q.cy <= y2]
+                danger = detect_dialog_gem_danger(dlg_img, dlg_full, self.vision)
+                if danger is not None or self.vision.ocr.find_first(dlg_img, ("鑽石", "儲值"), boxes=dlg_boxes):
+                    logger.warning("購買視窗觸發零鑽石防護（%s），取消購買", danger or "鑽石/儲值文字")
+                    if not self.nav.cancel_dialog(dlg_img, dlg_full):
+                        self.device.tap(*POS["safe_blank"], label="取消鑽石購買")
                     self.device.sleep(0.8)
                     continue
 
@@ -131,6 +169,7 @@ class EventShopTask(BaseTask):
                     self.device.sleep(1.1)
                     self.device.tap(*POS["safe_blank"], label="關閉購買獲得提示")
                     bought += 1
+                    spent += pending
                     self.device.sleep(0.8)
                 else:
                     self.device.tap(*POS["safe_blank"], label="關閉商品視窗")
@@ -145,38 +184,27 @@ class EventShopTask(BaseTask):
         return TaskResult(self.display_name, True, summary, actions=bought, details={"bought": bought})
 
     def _enter_supply_shop(self) -> bool:
-        """從母港進入普通補給商店（補給 -> 軍火商店 / 補給商店）."""
-        if not self.nav.return_to_main():
+        """從母港進入普通補給商店（商店首頁 -> 右下『補給商店』-> 軍火分頁）."""
+        if not self.nav.open_from_main("商店", POS["main_shop"], {Screen.SHOP}):
             return False
-        shop = self.nav.find_and_tap(
-            template_name="btn_main_shop",
-            keywords=KW["shop_entry"],
-            roi=ROI_REGIONS["bottom_bar"],
-            fallback_pos=POS["main_shop"],
-            timeout=4.5,
-            label="進入補給商店",
-        )
-        if shop is None:
-            return False
-        self.device.sleep(1.8)
-        # 商店首頁右下角點擊「補給商店 (SUPPLY STORE)」進入普通軍火補給頁（實測 1065, 600）
-        tab = self.nav.find_and_tap(
-            template_name="btn_supply_shop_tab",
-            keywords=("補給商店", "SUPPLY STORE", "軍火"),
-            fallback_pos=POS["shop_supply_store"],
-            timeout=3.5,
-            label="進入普通補給商店(軍火)",
-        )
-        if tab:
-            self.device.sleep(1.5)
-        chk_img = self.nav.capture()
-        chk_boxes = self.vision.ocr.scan(chk_img)
-        if self.nav.is_dorm_page(chk_img, chk_boxes) or self.nav.is_main_page(chk_img, chk_boxes):
-            logger.warning("未確認進入普通補給商店（仍在後宅/母港），已中止避免誤點")
-            self.nav.save_debug_screenshot("supply_shop_wrong_page", chk_img)
-            return False
-        if self.vision.ocr.find_first(chk_img, KW["supply_shop_markers"], boxes=chk_boxes) is None:
-            logger.warning("未偵測到補給商店特徵文字，已中止避免誤點")
-            self.nav.save_debug_screenshot("supply_shop_enter_failed", chk_img)
-            return False
-        return True
+        for _ in range(3):
+            img, boxes, state = self.nav.look()
+            if state.screen is not Screen.SHOP:
+                if not self.nav.handle_common_popups(img, boxes):
+                    return False
+                self.device.sleep(1.0)
+                continue
+            # 頂部有「軍火/軍需/艦隊」分頁才是補給商店；首頁沒有這排分頁
+            tab = self.vision.ocr.find_first(img, ("軍火",), roi=(200, 90, 370, 130), boxes=boxes)
+            if tab is not None:
+                self.device.tap(tab.cx, tab.cy, label="補給商店-軍火分頁")
+                self.device.sleep(1.0)
+                return True
+            entry = self.vision.ocr.find_first(img, ("補給商店",), roi=(880, 600, 1270, 700), boxes=boxes)
+            if entry is None:
+                break
+            self.device.tap(entry.cx, entry.cy, label="進入補給商店")
+            self.device.sleep(2.0)
+        logger.warning("未確認進入普通補給商店，已中止避免誤點")
+        self.nav.save_debug_screenshot("supply_shop_enter_failed")
+        return False

@@ -31,53 +31,87 @@ RESEARCH_TYPES: list[dict[str, str]] = [
     {"id": "rainbow_project", "label": "彩色科研項目（UL / 彩底 / 0.5h 彩）"},
     {"id": "ur_ship", "label": "彩船研究（決戰方案 DR 定向 / 彩船）"},
     {"id": "ssr_ship", "label": "金船研究（最高方案 PR 定向 / 金船）"},
-    {"id": "free_coin", "label": "不耗素材可拿金幣 / 免費基礎研究"},
+    {"id": "free_coin", "label": "不耗素材（基礎研究 C / 研究委託 T / 數據收集 B）"},
     {"id": "equipment_project", "label": "裝備圖紙研究（裝備研發 / Q 系列）"},
-    {"id": "coin_project", "label": "一般消耗物資研究（物資類）"},
+    {"id": "coin_project", "label": "一般消耗物資研究（資金募集 G 系列等）"},
     {"id": "cube_project", "label": "消耗心智魔方研究（H 系列）"},
 ]
 
 # 大世界港口商店可自訂掃貨之標準項目（專為裝備強化 +13 與裝備研發設計）
 OPSI_SHOP_ITEMS: list[dict[str, str]] = [
-    {"id": "ur_design_plan", "label": "🌈 彩裝備設計圖（UR / 特種裝備設計圖）"},
-    {"id": "t4_general", "label": "🔧 T4 通用強化部件（+13 金通用菜）"},
+    # 都吃四港共用的紫色「特別兌換憑證」：先買彩色、金色，買完才輪到紫色
+    {"id": "special_token", "label": "🎟️ 特別兌換憑證（紫幣不夠買研發品時，先用黃幣換）"},
+    {"id": "ur_design_plan", "label": "🌈 裝備研發圖紙 UR 型（彩圖紙）"},
+    {"id": "top_secret_plan", "label": "📕 金色實驗計劃 TOP SECRET（絕密／機密）"},
+    {"id": "ssr_design_plan", "label": "📐 裝備研發圖紙 SSR 型（金圖紙）"},
+    {"id": "gear_lab_gold_mat", "label": "🥇 金色研發素材（超空泡/機械臂/陶瓷鋁合金/熱強鋼等）"},
+    {"id": "research_crate", "label": "📦 金色裝備研發物資箱（T3）"},
+    {"id": "breakthrough_parts", "label": "⚙️ 突破部件（試作型／特裝型）"},
+    {"id": "t4_general", "label": "🔧 T4 通用／未知裝備部件（+13 金菜）"},
     {"id": "t4_aircraft", "label": "✈️ T4 艦載機強化部件（+13 金飛機菜）"},
     {"id": "t4_main_gun", "label": "💥 T4 主砲強化部件（+13 金主砲菜）"},
     {"id": "t4_torpedo", "label": "🚀 T4 魚雷強化部件（+13 金魚雷菜）"},
     {"id": "t4_aa_gun", "label": "🛡️ T4 防空砲強化部件（+13 金防空菜）"},
-    {"id": "gear_lab_gold_mat", "label": "🥇 金色裝備研發素材（電子元件/合金/炸藥/耐壓殼等）"},
-    {"id": "abyssal_logger", "label": "👹 塞壬深淵座標記錄儀（打王刷大量研發素材/金菜）"},
-    {"id": "obscure_logger", "label": "🗺️ 塞壬隱秘座標記錄儀（清隱秘海域刷素材）"},
-    {"id": "ssr_design_plan", "label": "📐 金裝備設計圖（SSR 裝備研發設計圖）"},
+    # 紫色以下的研發品
+    {"id": "regular_plan", "label": "📓 紫色實驗計劃（常規）"},
+    {"id": "research_crate_low", "label": "📦 紫色／藍色裝備研發物資箱（T2／T1）"},
     {"id": "gear_lab_purple_mat", "label": "🟣 紫色裝備研發素材（基礎電子元件/特種鋼等）"},
-    {"id": "ap_box", "label": "⚡ 行動力儲備箱（EN 補給箱，刷更多素材圖）"},
-    {"id": "tuning_sample", "label": "📊 適性樣本（拉高攻擊/耐久/恢復適性）"},
+    # 以下多半用黃幣買，不會跟研發品搶紫幣
+    {"id": "abyssal_logger", "label": "👹 塞壬深淵座標記錄儀（打王刷大量研發素材/金菜）"},
+    {"id": "obscure_logger", "label": "🗺️ 海域座標記錄儀（清隱秘海域刷研發素材）"},
+    {"id": "ap_box", "label": "⚡ 能源補給箱（行動力，刷更多素材圖）"},
     {"id": "t3_parts", "label": "🔩 T3 紫色強化部件（+10 裝備強化紫菜）"},
+    {"id": "tuning_sample", "label": "📊 效能樣本（拉高攻擊/耐久/恢復適性，會用到紫幣）"},
     {"id": "ssr_cat_box", "label": "🐱 SSR 指揮喵金箱"},
-    {"id": "meta_crystal", "label": "🔥 META 強化結晶 / 信標素材"},
+    {"id": "meta_crystal", "label": "🔥 META 教材 / 強化結晶 / 信標素材"},
     {"id": "repair_kit", "label": "🩹 大世界維修箱（通常不需購買）"},
     {"id": "coin_clear_all", "label": "🧹 其他低價黃幣清倉雜物（防有限池卡格子）"},
 ]
 
-# 系統推薦（老萌新裝備強化 & 裝備研發專精預設清單）
+# 系統推薦：先彩、再金、後紫；同色時裝備研發優先於裝備強化，效能樣本最後
 OPSI_SHOP_RECOMMENDED_ENABLED: list[str] = [
+    "special_token",
     "ur_design_plan",
+    "top_secret_plan",
+    "ssr_design_plan",
+    "gear_lab_gold_mat",
+    "research_crate",
+    "breakthrough_parts",
     "t4_general",
     "t4_aircraft",
     "t4_main_gun",
     "t4_torpedo",
     "t4_aa_gun",
-    "gear_lab_gold_mat",
+    "regular_plan",
+    "research_crate_low",
+    "gear_lab_purple_mat",
     "abyssal_logger",
     "obscure_logger",
-    "ssr_design_plan",
-    "gear_lab_purple_mat",
     "ap_box",
-    "tuning_sample",
     "t3_parts",
+    "tuning_sample",
 ]
 
 DEFAULT_OPSI_SHOP_ORDER: list[str] = [item["id"] for item in OPSI_SHOP_ITEMS]
+
+# 大世界日常任務種類；預設順序依獎勵排（獎勵表見碧藍航線 WIKI「大型作戰/獎勵」）：
+# 特別兌換憑證＋研發物資箱/圖紙 > T4 部件 > 能源補給箱 > 只有黃幣和維修箱
+OPSI_MISSION_ITEMS: list[dict[str, str]] = [
+    {"id": "fleet_drill", "keyword": "艦隊演習", "label": "🎯 艦隊演習"},
+    {"id": "archive", "keyword": "檔案任務", "label": "📁 檔案任務（不花行動力，要先用檔案座標記錄儀）"},
+    {"id": "port_defense", "keyword": "港口防禦", "label": "⚓ 港口防禦"},
+    {"id": "sea_explore", "keyword": "海域探索", "label": "🧭 海域探索（要交特別兌換憑證）"},
+    {"id": "siren_hunt", "keyword": "塞壬殲滅", "label": "👹 塞壬殲滅"},
+    {"id": "escort", "keyword": "商船護衛", "label": "🚢 商船護衛"},
+    {"id": "siren_clear", "keyword": "塞壬清理", "label": "🌀 塞壬清理"},
+    {"id": "field_test", "keyword": "實驗測試", "label": "🧪 實驗測試"},
+    {"id": "siren_research", "keyword": "塞壬研究", "label": "🔬 塞壬研究（要交黃幣）"},
+    {"id": "salvage", "keyword": "物資打撈", "label": "🪝 物資打撈"},
+    {"id": "lane_keep", "keyword": "航道維護", "label": "🛟 航道維護"},
+    {"id": "recovery", "keyword": "物資回收", "label": "📦 物資回收"},
+    {"id": "supply_exchange", "keyword": "補給兌換", "label": "💱 補給兌換（要交黃幣）"},
+]
+DEFAULT_OPSI_MISSION_ORDER: list[str] = [item["id"] for item in OPSI_MISSION_ITEMS]
 
 # 任務完成順序（預設以具時效性／冷卻計時的任務優先，玩家可於 Web UI 自由拖曳調整）
 TASK_ORDER_ITEMS: list[dict[str, str]] = [
@@ -189,8 +223,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "maritime_attack": True,
             "fierce_assault": True,
             "supply_line_disruption": True,
+            "armament_training": True,
         },
-        "max_attempts_per_raid": 3,
+        "tactical_type": "航空",  # 戰術研修刷哪一種：航空 / 炮擊 / 雷擊 / 平均（三種各一次）
+        "escort_type": "火力",  # 商船護送打哪一種：火力 / 空域 / 平均（輪流）
+        "max_attempts_per_raid": 4,
     },
     "daily_hard": {
         "enabled": True,
@@ -255,6 +292,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "四萬十", "菲利克斯", "弗蘭德爾", "大山", "哈爾福德", "巴亞爾",
         ],
         "use_free_refresh": True,
+        "coin_min_reserve": 0,  # 做完會讓物資低於這個數量的科研不選
     },
     "pvp": {
         "enabled": True,
@@ -277,7 +315,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # 普通補給商店（軍火商店 / 明石商店）：部分活動期間會刷新外觀裝備箱
         "enabled": True,
         "buy_appearance_box": False,  # 普通補給商店（軍火）出現外觀裝備箱/外觀科技箱時是否購買
-        "buy_keywords": ["心智魔方", "教科書", "心智單元"],
+        "buy_keywords": ["心智魔方", "教材", "心智單元"],  # 清空代表都不買；教材＝技能書
+        "coin_min_reserve": 0,  # 物資低於這個數量就不買
         "appearance_box_keywords": ["外觀裝備箱", "外觀科技箱", "外觀箱", "裝備外觀箱"],
         "avoid_gem_items": True,  # 絕對不購買需要消耗紅尖尖（鑽石）的商品
         "max_purchases": 10,
@@ -312,6 +351,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "enabled_items": copy.deepcopy(OPSI_SHOP_RECOMMENDED_ENABLED),
         "custom_buy_keywords": [],  # 玩家可額外自訂想買的特定裝備研發材料名稱
         "max_purchases_per_port": 16,
+        "coin_min_reserve": 0,  # 掃貨時至少留下多少黃幣（作戰補給憑證）不花
+        "auto_buy_archive_logger": False,  # 用兌換券換「檔案座標記錄儀」（每次最多一個，有未完成的檔案任務時不換）
     },
     "opsi": {
         "enabled": True,
@@ -319,16 +360,24 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "fleet_index": 1,
         "auto_use_ap_box": True,
         "ap_box_min_reserve": 0,
+        "submit_coin_missions": False,  # 交黃幣就能完成的任務（補給兌換/塞壬研究，每個約 1000 黃幣）要不要交
+        "max_coin_submission": 3000,  # 單一任務最多交出多少黃幣，超過就不交
+        "max_token_submission": 0,  # 單一任務最多交出幾張特別兌換憑證（海域探索要 20 張，換海域座標記錄儀）；0＝不交
+        "mission_priority": copy.deepcopy(DEFAULT_OPSI_MISSION_ORDER),  # 日常任務先後，越前面越先接、先做
+        "mission_disabled": [],  # 不接也不做的任務種類（填 mission_priority 裡的名稱）
         "auto_use_tuning_items": True,  # 自動從儲物艙使用適性樣本/資訊記錄儀（提升適性以穩刷高侵蝕）
         "port_missions": True,  # 情報每日任務（接取/領取/前往）＋ 港口商店優先搶購裝備研發素材與金菜
         "clear_obscure_zones": True,  # 儲物艙清理隱秘海域（裝備研發素材/金菜）
-        "clear_abyssal_zones": True,  # 儲物艙清理深淵海域（高價值裝備研發素材/彩設計圖）
+        "clear_abyssal_zones": False,  # 用儲物艙的塞壬座標打深淵海域（每次 80~100 行動力，有強力塞壬旗艦，艦隊夠強再開）
+        "abyssal_fleet_relay": True,  # 深淵旗艦一支艦隊打不完時，換其他艦隊接著打（關閉＝只用目前的艦隊）
+        "abyssal_max_corrosion": 4,  # 深淵海域最高打到哪個侵蝕等級（4~6），超過的座標先留著
         "clear_stronghold": True,  # 清理塞壬要塞（透過情報「前往」或總覽紅漩渦定位）
         "use_strategic_search": True,  # 優先使用遊戲內建「計劃作戰」自動連續清圖與貓點打撈裝備研發素材
         "farm_safe_zone": True,
         "safe_zone_corrosion": 5,
         "safe_zone_max_loops": 10,
-        "auto_repair_at_port": True,
+        "auto_repair_at_port": True,  # 有艦隊戰損時到港口船塢修理（花黃幣，不花鑽石）
+        "repair_max_coins": 5000,  # 一次修理最多花多少黃幣，超過就不修；0＝不修
     },
     "web": {
         "host": "127.0.0.1",

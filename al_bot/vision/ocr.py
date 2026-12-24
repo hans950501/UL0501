@@ -163,9 +163,15 @@ class OCREngine:
         roi: ROI | None = None,
         boxes: list[OCRBox] | None = None,
     ) -> list[OCRBox]:
-        """找出符合任一關鍵字的所有文字框（若已傳入 boxes 則直接復用，避免重複 OCR）."""
+        """找出符合任一關鍵字的所有文字框（若已傳入 boxes 則直接復用，並同樣套用 roi 篩選）."""
         kw_list = [keywords] if isinstance(keywords, str) else list(keywords)
-        scanned = boxes if boxes is not None else self.scan(image, roi=roi)
+        if boxes is None:
+            scanned = self.scan(image, roi=roi)
+        elif roi is not None:
+            rx1, ry1, rx2, ry2 = roi
+            scanned = [b for b in boxes if rx1 <= b.cx <= rx2 and ry1 <= b.cy <= ry2]
+        else:
+            scanned = boxes
         matches = [b for b in scanned if text_matches(b.text, kw_list)]
         matches.sort(key=lambda b: b.score, reverse=True)
         return matches
@@ -192,10 +198,3 @@ class OCREngine:
         if m:
             return int(m.group(1)), int(m.group(2))
         return None
-
-    def read_int(self, image: np.ndarray, roi: ROI) -> int | None:
-        """從指定區域讀取第一個整數（例如行動力、剩餘次數）."""
-        boxes = self.scan(image, roi=roi, min_confidence=0.4)
-        joined = " ".join(b.text for b in boxes)
-        m = re.search(r"\d+", joined)
-        return int(m.group(0)) if m else None

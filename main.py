@@ -115,7 +115,7 @@ def main(argv: list[str] | None = None) -> int:
     # 模式 1：無頭單次執行（最適合 Windows 工作排程器，平時 0 MB 佔用）
     if args.run:
         results = runner.run_sync(args.run, trigger="命令列無頭執行")
-        ok = all(r.success for r in results) if results else (runner.state != "error")
+        ok = all(r.success for r in results) if results else not runner.last_error
         return 0 if ok else 1
 
     scheduler = DailyScheduler(cfg_mgr, runner)

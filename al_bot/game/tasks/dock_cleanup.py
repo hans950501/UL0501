@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from typing import Any
 
 import cv2
@@ -13,20 +14,23 @@ import numpy as np
 
 from al_bot.game.constants import KW, POS, ROI_REGIONS
 from al_bot.game.navigator import detect_dialog_gem_danger
+from al_bot.game.screen import Screen, find_text
 from al_bot.game.tasks.base import BaseTask, TaskResult
 from al_bot.game.tasks.daily_routine import extract_level_from_text
 from al_bot.logger import get_logger
+from al_bot.vision.ocr import OCRBox
 from al_bot.vision.text_norm import text_matches
 
 logger = get_logger("task.dock_cleanup")
 
-# 退役介面實測標準 7 欄 × 2 列艦船卡片格位中心與區塊（1280x720 邏輯座標，20261221_1022 實機影片校準）
-DOCK_GRID_COLS = [160, 320, 482, 642, 801, 962, 1122]
-DOCK_GRID_ROWS = [198, 448]
-CARD_HALF_W = 74
-CARD_HALF_H = 100
-RETIRE_DIALOG_ROI = (160, 75, 1100, 690)
-RETIRE_DIALOG_BUTTONS_ROI = (660, 595, 1085, 700)
+# 船塢 / 退役介面 7 欄卡片（ADB 截圖 1280x720 實測；不是帶視窗外框的錄影座標）
+DOCK_GRID_COLS = [162, 327, 491, 656, 820, 985, 1150]
+DOCK_CARD_TOPS = [75, 302]  # 卡片上緣；第三列會被退役頁底部按鈕列遮住，不使用
+CARD_CENTER_DY = 105
+MAX_RETIRE_SELECTION = 10
+RETIRE_DIALOG_ROI = (120, 40, 1130, 690)
+_DIALOG_OK_ROI = (520, 440, 1130, 700)
+_CAPACITY_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
 
 
 @dataclass(frozen=True)
@@ -41,29 +45,68 @@ class DockShipInfo:
     cy: int
 
 
-def classify_dock_card_rarity(vision, image: np.ndarray, x1: int, y1: int, x2: int, y2: int) -> str:
+def classify_card_frame(image: np.ndarray, cx: int, top: int) -> str:
     """
-    辨識船塢卡片稀有度框色：
-    回傳 "rainbow"（彩） | "gold"（金） | "purple"（紫） | "blue"（藍） | "common"（白/灰） | "unknown"
+    以卡片上緣邊框的顏色判斷稀有度（實測：金 H25、紫 H124、藍 H100 左右皆為單一色相；白船為灰框；彩船為多色漸層）。
+    只看邊框、不看立繪，避免白髮角色被當成白船。回傳 rainbow/gold/purple/blue/common/empty/unknown。
     """
-    color = vision.classify_rarity_color(image, (x1, y1, x2, y2))
-    if color in ("rainbow", "gold", "purple", "blue"):
-        return color
-
-    # 檢查是否為白/灰普通船（低飽和度、高亮度灰白背景）
-    h, w = image.shape[:2]
-    xa, xb = max(0, min(w - 1, x1)), max(0, min(w, x2))
-    ya, yb = max(0, min(h - 1, y1)), max(0, min(h, y2))
-    crop = image[ya:yb, xa:xb]
-    if crop.size == 0:
+    strip = image[top + 1:top + 6, max(0, cx - 60):cx + 60]
+    if strip.size == 0:
         return "unknown"
-    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-    # 白色/淺灰框：飽和度低（<= 45）且明度中高（>= 135）
-    gray_white = cv2.inRange(hsv, np.array([0, 0, 135]), np.array([179, 45, 255]))
-    ratio = cv2.countNonZero(gray_white) / max(1, crop.shape[0] * crop.shape[1])
-    if ratio >= 0.22:
-        return "common"
+    hsv = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV).reshape(-1, 3)
+    sat, val = float(np.median(hsv[:, 1])), float(np.median(hsv[:, 2]))
+    if val < 120:
+        return "empty"
+    hues = hsv[:, 0][hsv[:, 1] > 60].astype(float)
+    if len(hues) < 0.3 * len(hsv):
+        # 灰框亮度約 184；接近純白的是特殊彩框（如誓約/海上傳奇），不可當成白船
+        return "common" if sat <= 45 and 140 <= val <= 225 else "unknown"
+    if float(np.std(hues)) > 12:
+        return "rainbow"
+    hue = float(np.median(hues))
+    if 15 <= hue <= 35:
+        return "gold"
+    if 117 <= hue <= 150:
+        return "purple"
+    if 90 <= hue < 117:
+        return "blue"
     return "unknown"
+
+
+def read_dock_capacity(boxes: list[OCRBox]) -> int | None:
+    """讀取頂部「船塢容量: 307/310」的目前艘數，用來驗證船是否真的少了."""
+    hit = find_text(boxes, "船塢容量", (370, 5, 650, 60))
+    match = _CAPACITY_RE.search(hit.text) if hit else None
+    return int(match.group(1)) if match else None
+
+
+def read_selected_count(boxes: list[OCRBox]) -> int | None:
+    """讀取退役頁底部「已選中: N」."""
+    hit = find_text(boxes, "已選中", (90, 645, 620, 705))
+    match = re.search(r"(\d+)\s*$", hit.text) if hit else None
+    return int(match.group(1)) if match else None
+
+
+def read_enhance_state(boxes: list[OCRBox]) -> tuple[bool, int]:
+    """讀取強化頁四項屬性：回傳 (是否全部已滿, 本次填入素材可增加的點數總和)."""
+    exps = [b.norm_text for b in boxes if b.cx >= 1160 and 125 <= b.cy <= 300 and "exp" in b.norm_text]
+    gains = [
+        int(m.group(1))
+        for b in boxes
+        if 740 <= b.cx <= 880 and 125 <= b.cy <= 300 and (m := re.search(r"\+\s*(\d+)\s*$", b.text))
+    ]
+    return len(exps) >= 3 and all("max" in e for e in exps), sum(gains)
+
+
+def high_rarity_equipment_selected(image: np.ndarray, boxes: list[OCRBox]) -> bool:
+    """拆解視窗底部的 SSR / SR 篩選是否被勾選（勾選時文字左側菱形為亮藍白色，未勾選為暗灰）."""
+    for b in boxes:
+        if b.norm_text not in ("ssr", "sr") or not (560 <= b.cy <= 650 and b.cx <= 560):
+            continue
+        box = image[max(0, b.cy - 12):b.cy + 12, max(0, b.x1 - 34):max(1, b.x1 - 4)]
+        if box.size and float(np.mean(cv2.cvtColor(box, cv2.COLOR_BGR2HSV)[:, :, 2] > 200)) > 0.15:
+            return True
+    return False
 
 
 def should_retire_ship(ship: DockShipInfo, keep_rules: dict[str, Any]) -> tuple[bool, str]:
@@ -159,6 +202,8 @@ class DockCleanupTask(BaseTask):
         max_retire_batches = max(1, int(cfg.get("max_retire_batches", 3)))
         keep_rules: dict[str, Any] = cfg.get("keep_rules", {})
 
+        self._stuck = False
+        self._blocked = False
         logger.info(
             "開始執行【整理船塢】：白色優先強化=%s（最多接力 %d 艘）、安全退役=%s",
             enhance_first,
@@ -172,7 +217,9 @@ class DockCleanupTask(BaseTask):
 
         # 階段一：白色優先去船塢篩選「可強化」強化掉（支援單船上限換下一艘）
         if enhance_first:
-            enhanced_ships, enhanced_times = self._enhance_with_common_ships(max_ships=max_enhance_ships)
+            enhanced_ships, enhanced_times = self._enhance_with_common_ships(
+                max_ships=max_enhance_ships, keep_rules=keep_rules
+            )
 
         # 階段二：其餘符合條件的多餘艦船安全退役
         if do_retire:
@@ -183,8 +230,8 @@ class DockCleanupTask(BaseTask):
         logger.info(summary)
         return TaskResult(
             name=self.display_name,
-            success=True,
-            summary=summary,
+            success=not self._stuck,
+            summary=summary + ("（流程中有步驟沒完成，見日誌）" if self._stuck else ""),
             actions=enhanced_times + retired_ships,
             details={
                 "enhanced_ships": enhanced_ships,
@@ -196,137 +243,182 @@ class DockCleanupTask(BaseTask):
     # ------------------------------------------------------------------
     # 階段一：船塢篩選「可強化」多船接力強化白色素材
     # ------------------------------------------------------------------
-    def _enhance_with_common_ships(self, *, max_ships: int = 5) -> tuple[int, int]:
+    def _enhance_with_common_ships(self, *, max_ships: int, keep_rules: dict[str, Any]) -> tuple[int, int]:
         logger.info("【整理船塢-階段1】進入船塢篩選『可強化』，優先消耗白色艦船強化...")
         if not self._open_dock_and_filter_enhanceable():
             logger.warning("無法進入船塢或套用『可強化』篩選，直接進入退役階段")
             return 0, 0
 
+        slots = [(cx, top) for top in DOCK_CARD_TOPS for cx in DOCK_GRID_COLS]
         ships_used = 0
         total_enhances = 0
-        materials_exhausted = False
-
-        for ship_slot_idx in range(min(max_ships, len(DOCK_GRID_COLS))):
-            if materials_exhausted:
+        dry_streak = 0  # 每艘船缺的屬性不同，這艘沒有合適素材不代表下一艘也沒有
+        for idx, (cx, top) in enumerate(slots[:max_ships]):
+            img, _, state = self.nav.look()
+            if state.screen is not Screen.DOCK:
+                logger.warning("不在船塢列表（目前是 %s），結束強化階段", state)
+                self._stuck = True
                 break
-
-            # 選取第 ship_slot_idx 艘可強化艦船（從左至右依序接力，避免卡在已達上限的第 1 艘）
-            cx = DOCK_GRID_COLS[ship_slot_idx]
-            cy = DOCK_GRID_ROWS[0]
-            logger.info("選擇第 %d 艘『可強化』艦船（%d, %d）進入強化", ship_slot_idx + 1, cx, cy)
-            self.device.tap(cx, cy, label=f"選取第{ship_slot_idx + 1}艘可強化船")
-            self.device.sleep(1.8)
-
-            # 切至左側「強化」頁籤
-            enh_tab = self.nav.find_and_tap(
-                template_name="btn_dock_enhance_tab",
-                keywords=KW["dock_enhance_tab"],
-                roi=(0, 120, 260, 620),
-                timeout=4.0,
-                label="切換強化分頁",
+            if classify_card_frame(img, cx, top) == "empty":
+                logger.info("可強化的艦船已輪完，強化階段結束")
+                break
+            opened = self.nav.tap_and_expect(
+                (cx, top + CARD_CENTER_DY), {Screen.SHIP_DETAIL}, label=f"選取第{idx + 1}艘可強化船"
             )
-            if enh_tab is None:
-                logger.info("此格無可強化艦船，結束強化階段")
-                self.device.tap(*POS["top_back"], label="返回船塢")
-                self.device.sleep(1.2)
+            if opened is None:
+                self._stuck = True
                 break
-            self.device.sleep(1.2)
 
-            ship_enh_count = 0
-            for _ in range(8):
-                img = self.nav.capture()
-                boxes = self.vision.ocr.scan(img)
+            times, no_material = self._enhance_current_ship(keep_rules)
+            total_enhances += times
+            ships_used += 1 if times else 0
+            dry_streak = dry_streak + 1 if no_material and not times else 0
+            if self._stuck or self._blocked:
+                break
+            if dry_streak >= 3:
+                logger.info("連續 %d 艘都沒有可用素材，強化階段結束", dry_streak)
+                break
+            if self.nav.tap_and_expect(POS["top_back"], {Screen.DOCK}, label="返回可強化船塢列表") is None:
+                self._stuck = True
+                break
+        return ships_used, total_enhances
+
+    def _enhance_current_ship(self, keep_rules: dict[str, Any]) -> tuple[int, bool]:
+        """強化目前這艘船直到屬性全滿或沒素材；回傳 (強化次數, 這艘船是否已沒有合適素材)."""
+        img, boxes, _ = self.nav.look()
+        tab = find_text(boxes, "強化", (0, 100, 110, 620))
+        if tab is None:
+            logger.info("這艘船沒有強化頁籤，換下一艘")
+            return 0, False
+        self.device.tap(tab.cx, tab.cy, label="切換強化分頁")
+        self.device.sleep(1.2)
+
+        times = 0
+        for _ in range(8):
+            img, boxes, state = self.nav.look()
+            if state.screen is not Screen.SHIP_DETAIL:
                 if self.nav.handle_common_popups(img, boxes):
                     self.device.sleep(0.8)
                     continue
+                logger.warning("強化時跑到非預期畫面：%s", state)
+                self._stuck = True
+                break
+            maxed, _ = read_enhance_state(boxes)
+            if maxed:
+                logger.info("這艘船屬性已全滿，換下一艘")
+                break
+            fill = find_text(boxes, "推薦", (930, 590, 1110, 660))
+            if fill is None:
+                logger.info("找不到『推薦』按鈕，換下一艘")
+                break
+            self.device.tap(fill.cx, fill.cy, label="強化推薦填入")
+            self.device.sleep(0.9)
 
-                # 檢查這艘船是否已達強化上限
-                if self.vision.ocr.find_first(img, KW["dock_enhance_maxed"], boxes=boxes) is not None:
-                    logger.info("第 %d 艘艦船已達強化上限，準備自動換下一艘繼續強化！", ship_slot_idx + 1)
-                    break
+            _, boxes, state = self.nav.look()
+            _, gain = read_enhance_state(boxes)
+            if state.screen is Screen.SHIP_DETAIL and gain <= 0:
+                logger.info("這艘船按推薦後沒有合適素材（屬性增加 0），換下一艘")
+                return times, True
+            do_enh = find_text(boxes, "強化", (1110, 590, 1270, 660))
+            if do_enh is None:
+                break
+            self.device.tap(do_enh.cx, do_enh.cy, label=f"執行艦船強化(+{gain})")
+            self.device.sleep(1.2)
+            outcome = self._settle_dialogs({Screen.SHIP_DETAIL}, keep_rules=keep_rules, what="強化")
+            if outcome == "blocked":
+                self._blocked = True
+                break
+            if outcome == "stuck":
+                self._stuck = True
+                break
+            _, boxes, _ = self.nav.look()
+            if outcome == "nothing" and read_enhance_state(boxes)[1] == gain:
+                logger.warning("按下強化後素材仍在原位，這次強化沒有生效")
+                self._stuck = True
+                break
+            times += 1
+            logger.info("第 %d 次強化完成（屬性 +%d）", times, gain)
+        return times, False
 
-                # 點擊「推薦 (ADVICE)」（自動優先填入白色普通艦船素材，實測 986, 631）
-                fill_btn = self.vision.find_button(
-                    img,
-                    template_name="btn_dock_enhance_fill",
-                    keywords=KW["dock_enhance_fill"],
-                    roi=(860, 560, 1080, 710),
-                    ocr_boxes=boxes,
-                )
-                if fill_btn is None:
-                    logger.info("未找到『推薦』按鈕，可能已達強化上限，切換下一艘")
-                    break
-
-                self.device.tap(fill_btn.cx, fill_btn.cy, label="強化推薦填入")
+    # ------------------------------------------------------------------
+    # 強化 / 退役共用：把後續一連串視窗處理完
+    # ------------------------------------------------------------------
+    def _settle_dialogs(
+        self,
+        home: set[Screen],
+        *,
+        keep_rules: dict[str, Any],
+        what: str,
+        max_steps: int = 16,
+    ) -> str:
+        """
+        依畫面處理「確認 -> 拆解裝備選擇 -> 將獲得材料 -> 獲得道具」，直到回到 home 畫面。
+        回傳 done（有處理視窗且已回原頁）、nothing（沒有跳任何視窗）、blocked（煞車取消）、stuck（卡住）。
+        """
+        handled = 0
+        home_seen = 0
+        taps_on_same = 0
+        last: Screen | None = None
+        for _ in range(max_steps):
+            img, boxes, state = self.nav.look()
+            danger = detect_dialog_gem_danger(img, boxes, self.vision)
+            if danger is not None:
+                logger.error("%s視窗觸發零鑽石防護（%s），取消", what, danger)
+                self.nav.cancel_dialog(img, boxes)
                 self.device.sleep(1.0)
+                return "blocked"
 
-                # 檢查點擊推薦後的回饋（是否完全沒有素材，或這艘船已滿上限）
-                chk_img = self.nav.capture()
-                chk_boxes = self.vision.ocr.scan(chk_img)
-                if self.vision.ocr.find_first(chk_img, KW["dock_no_material"], boxes=chk_boxes) is not None:
-                    logger.info("已無剩餘可強化的白色艦船素材，強化階段完成！")
-                    materials_exhausted = True
-                    break
-                if self.vision.ocr.find_first(chk_img, KW["dock_enhance_maxed"], boxes=chk_boxes) is not None:
-                    logger.info("第 %d 艘艦船屬性已滿上限，自動切換下一艘強化！", ship_slot_idx + 1)
-                    break
-
-                # 點擊右下「強化 (ENHANCE)」按鈕執行強化（實測 1148, 631）
-                do_enh = self.nav.find_and_tap(
-                    keywords=KW["dock_enhance_confirm"],
-                    roi=(1050, 550, 1265, 710),
-                    timeout=3.0,
-                    label="執行艦船強化",
-                )
-                if do_enh is None:
-                    break
-                self.device.sleep(1.1)
-
-                # 若跳出強化二次確認（例如含較高稀有度素材或鑽石警示時立即取消）
-                dlg = self.nav.capture()
-                dlg_full_boxes = self.vision.ocr.scan(dlg)
-                danger = detect_dialog_gem_danger(dlg, dlg_full_boxes, self.vision)
-                if danger is not None:
-                    logger.warning("強化確認彈窗觸發零鑽石防護（%s），立即取消！", danger)
-                    cancel = self.vision.ocr.find_first(
-                        dlg, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"], boxes=dlg_full_boxes
-                    )
-                    if cancel:
-                        self.device.tap(cancel.cx, cancel.cy, label="取消危險強化彈窗")
-                    materials_exhausted = True
-                    break
-                dlg_boxes = [b for b in dlg_full_boxes if 240 <= b.cx <= 1040 and 140 <= b.cy <= 600]
-                if self.vision.ocr.find_first(dlg, KW["retire_warn_high_rarity"], boxes=dlg_boxes) is not None:
-                    logger.warning("強化確認彈窗偵測到高稀有度素材提示，安全取消並結束強化！")
-                    cancel = self.vision.ocr.find_first(
-                        dlg, KW["cancel"], roi=ROI_REGIONS["dialog_buttons"], boxes=dlg_full_boxes
-                    )
-                    if cancel:
-                        self.device.tap(cancel.cx, cancel.cy, label="取消高稀有強化")
-                    materials_exhausted = True
-                    break
-
-                conf = self.vision.ocr.find_first(
-                    dlg, KW["confirm"], roi=ROI_REGIONS["dialog_buttons"], boxes=dlg_full_boxes
-                )
-                if conf:
-                    self.device.tap(conf.cx, conf.cy, label="確認強化")
-                    self.device.sleep(1.1)
-
-                # 點掉屬性提升結算提示
-                self.device.tap(*POS["safe_blank"], label="關閉強化結果")
+            if state.screen in home:
+                home_seen += 1
+                if handled or home_seen >= 2:
+                    return "done" if handled else "nothing"
                 self.device.sleep(0.8)
-                ship_enh_count += 1
-                total_enhances += 1
+                continue
 
-            if ship_enh_count > 0:
-                ships_used += 1
+            if not state.is_dialog:
+                if not self.nav.handle_common_popups(img, boxes):
+                    self.device.sleep(0.8)
+                continue
 
-            # 返回「可強化」船塢列表，準備換下一艘船接力強化
-            self.device.tap(*POS["top_back"], label="返回可強化船塢列表")
-            self.device.sleep(1.5)
+            taps_on_same = taps_on_same + 1 if state.screen is last else 1
+            last = state.screen
+            if taps_on_same > 3:
+                logger.error("%s：在「%s」點了 3 次都沒反應", what, state)
+                self.nav.save_debug_screenshot("dock_dialog_stuck", img)
+                return "stuck"
 
-        return ships_used, total_enhances
+            if state.screen is Screen.REWARD:
+                self.device.tap(*POS["safe_blank"], label="關閉獲得道具")
+                handled += 1
+                self.device.sleep(1.0)
+                continue
+
+            if state.screen in (Screen.RETIRE_CONFIRM, Screen.DIALOG):
+                dx1, dy1, dx2, dy2 = RETIRE_DIALOG_ROI
+                text = " ".join(b.text for b in boxes if dx1 <= b.cx <= dx2 and dy1 <= b.cy <= dy2)
+                risky = state.screen is Screen.DIALOG and text_matches(text, KW["retire_warn_high_rarity"])
+                if risky or should_abort_retire_confirm_dialog(text, keep_rules):
+                    logger.error("%s確認視窗含受保護內容（%s），取消", what, text[:50])
+                    self.nav.cancel_dialog(img, boxes)
+                    self.device.sleep(1.0)
+                    return "blocked"
+            elif state.screen is Screen.DISMANTLE_SELECT and high_rarity_equipment_selected(img, boxes):
+                logger.warning("拆解視窗勾選了 SSR/SR 裝備，取消拆解（裝備會放進倉庫）")
+                self.nav.cancel_dialog(img, boxes)
+                handled += 1
+                self.device.sleep(1.0)
+                continue
+
+            ok = find_text(boxes, KW["confirm"], _DIALOG_OK_ROI)
+            if ok is None:
+                self.device.sleep(0.8)
+                continue
+            self.device.tap(ok.cx, ok.cy, label=f"{what}-{state.screen.value}-確定")
+            handled += 1
+            self.device.sleep(1.2)
+
+        self.nav.save_debug_screenshot("dock_settle_timeout")
+        return "stuck"
 
     def _open_dock_and_filter_enhanceable(self) -> bool:
         if not self.nav.return_to_main():
@@ -400,50 +492,31 @@ class DockCleanupTask(BaseTask):
 
         total_retired = 0
         for batch_idx in range(max_batches):
-            img = self.nav.capture()
-            boxes = self.vision.ocr.scan(img, roi=(60, 70, 1245, 620))
-            if self.nav.handle_common_popups(img, boxes):
-                self.device.sleep(0.9)
-                continue
+            img, boxes, state = self.nav.look()
+            if state.screen is not Screen.RETIRE_SELECT:
+                if self.nav.handle_common_popups(img, boxes):
+                    self.device.sleep(0.9)
+                    continue
+                logger.warning("不在退役選船頁（目前是 %s），結束退役", state)
+                self._stuck = True
+                break
+            before = read_dock_capacity(boxes)
 
-            # 實測：遊戲內建「一鍵退役」不會自動選取布里，因此一律採逐格手動選取：
-            # - 開啟布里保護時安全跳過
-            # - 關閉對應布里保護時可正確手動勾選退役
+            # 實測：遊戲內建「一鍵退役」不會自動選取布里，因此一律逐張依保護條件手動選取
             selected = 0
-            for cy in DOCK_GRID_ROWS:
+            for top in DOCK_CARD_TOPS:
                 for cx in DOCK_GRID_COLS:
-                    if selected >= 10:
+                    if selected >= MAX_RETIRE_SELECTION:
                         break
-                    x1, y1 = max(0, cx - CARD_HALF_W), max(0, cy - CARD_HALF_H)
-                    x2, y2 = min(1280, cx + CARD_HALF_W), min(720, cy + CARD_HALF_H)
-
-                    card_boxes = [b for b in boxes if x1 <= b.cx <= x2 and y1 <= b.cy <= y2]
-                    if not card_boxes:
+                    ship = self._read_card(img, boxes, cx, top, need_level=int(keep_rules.get("keep_level_min", 2)) > 0)
+                    if ship is None:
                         continue
-
-                    card_text = " ".join(b.text for b in card_boxes)
-                    if text_matches(card_text, ("已選中",)):
-                        selected += 1
-                        continue
-                    lv = extract_level_from_text(card_text)
-                    rarity = classify_dock_card_rarity(self.vision, img, x1, y1, x2, y1 + 48)
-                    is_locked = self._detect_card_locked(img, x1, y1, x2, y2)
-
-                    ship = DockShipInfo(
-                        name=card_text,
-                        rarity=rarity,
-                        level=lv,
-                        is_locked=is_locked,
-                        cx=cx,
-                        cy=cy,
-                    )
                     allow, reason = should_retire_ship(ship, keep_rules)
                     if not allow:
-                        logger.debug("保留艦船（%s）：%s", reason, card_text[:24])
+                        logger.info("保留（%s）：%s", reason, ship.name or "（船名讀不到）")
                         continue
-
-                    logger.info("手動勾選退役（品質=%s，等級=%s）：%s", rarity, lv, card_text[:24])
-                    self.device.tap(cx, cy, label="勾選安全退役艦船")
+                    logger.info("勾選退役（品質=%s，等級=%s）：%s", ship.rarity, ship.level, ship.name)
+                    self.device.tap(cx, top + CARD_CENTER_DY, label="勾選安全退役艦船")
                     self.device.sleep(0.35)
                     selected += 1
 
@@ -451,26 +524,63 @@ class DockCleanupTask(BaseTask):
                 logger.info("目前頁面已無符合安全退役條件的艦船，退役階段結束")
                 break
 
-            # 點擊右下「確定」(1130, 672)，避開「一鍵退役」(724, 673) 與「取消」(919, 673)
-            go_retire = self.nav.find_and_tap(
-                keywords=KW["retire_confirm"],
-                roi=(1020, 620, 1255, 715),
-                timeout=3.5,
-                label=f"提交第{batch_idx + 1}批退役",
-            )
-            if go_retire is None:
+            self.device.sleep(0.5)
+            _, boxes, _ = self.nav.look()
+            shown = read_selected_count(boxes)
+            if shown is None or not 1 <= shown <= selected:
+                logger.warning("畫面顯示已選中 %s 艘，與預期 %d 艘不符，放棄本批", shown, selected)
+                self._stuck = True
                 break
+            submit = find_text(boxes, "確定", (1060, 640, 1250, 700))
+            if submit is None:
+                self._stuck = True
+                break
+            self.device.tap(submit.cx, submit.cy, label=f"提交第{batch_idx + 1}批退役")
             self.device.sleep(1.3)
 
-            # 緊急煞車檢查：掃描確認彈窗，確保不會誤退高稀有度/鎖定船
-            if self._confirm_retire_with_safety_brake(keep_rules):
-                total_retired += selected
-                logger.info("第 %d 批已安全退役 %d 艘艦船", batch_idx + 1, selected)
-            else:
+            outcome = self._settle_dialogs({Screen.RETIRE_SELECT}, keep_rules=keep_rules, what="退役")
+            if outcome == "blocked":
                 logger.warning("觸發退役安全煞車，已取消本批退役並中止後續退役")
                 break
+            _, boxes, state = self.nav.look()
+            after = read_dock_capacity(boxes)
+            freed = before - after if before is not None and after is not None else (shown if outcome == "done" else 0)
+            total_retired += max(0, freed)
+            if outcome != "done" or freed <= 0:
+                logger.error("第 %d 批退役沒有完成（視窗結果=%s，船塢 %s -> %s）", batch_idx + 1, outcome, before, after)
+                self._stuck = True
+                break
+            logger.info("第 %d 批退役完成：%d 艘（船塢 %s -> %s）", batch_idx + 1, freed, before, after)
 
         return total_retired
+
+    def _read_card(
+        self, img: np.ndarray, boxes: list[OCRBox], cx: int, top: int, *, need_level: bool
+    ) -> DockShipInfo | None:
+        """讀取一張卡片；空格回傳 None。船名或（需要時）等級讀不到時標成 unknown 以保守保留."""
+        rarity = classify_card_frame(img, cx, top)
+        if rarity == "empty":
+            return None
+        card = [b for b in boxes if abs(b.cx - cx) <= 80 and top <= b.cy <= top + 205]
+        name_box = next((b for b in card if abs(b.cy - (top + 175)) <= 14), None)
+        name = name_box.text if name_box else self._read_strip(img, (cx - 72, top + 160, cx + 72, top + 190))
+        level: int | None = None
+        if need_level and name:
+            level = extract_level_from_text(self._read_strip(img, (cx + 2, top + 3, cx + 72, top + 30)))
+        if not name or (need_level and level is None):
+            rarity = "unknown"
+        locked = self._detect_card_locked(img, cx - 74, top, cx + 74, top + 205)
+        return DockShipInfo(name=name, rarity=rarity, level=level, is_locked=locked, cx=cx, cy=top + CARD_CENTER_DY)
+
+    def _read_strip(self, img: np.ndarray, roi: tuple[int, int, int, int]) -> str:
+        """放大小字區塊再辨識（卡片上的等級與船名在整頁 OCR 時常漏讀）."""
+        x1, y1, x2, y2 = roi
+        crop = img[max(0, y1):y2, max(0, x1):x2]
+        if crop.size == 0:
+            return ""
+        big = cv2.resize(crop, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)
+        big = cv2.copyMakeBorder(big, 40, 40, 60, 60, cv2.BORDER_REPLICATE)
+        return " ".join(b.text for b in self.vision.ocr.scan(big, min_confidence=0.5)).strip()
 
     def _enter_retire_page(self) -> bool:
         if not self.nav.return_to_main():
@@ -512,54 +622,3 @@ class DockCleanupTask(BaseTask):
         if self.vision.match_template(img, "btn_ship_lock", roi=(x1, y1, x2, y2), threshold=0.78) is not None:
             return True
         return False
-
-    def _confirm_retire_with_safety_brake(self, keep_rules: dict[str, Any]) -> bool:
-        """處理退役確認視窗與獲得物資視窗（實測按鈕位於 y=648），偵測到違規受保護艦船或鑽石警示時立刻取消."""
-        for _ in range(4):
-            img = self.nav.capture()
-            full_boxes = self.vision.ocr.scan(img)
-            danger = detect_dialog_gem_danger(img, full_boxes, self.vision)
-            if danger is not None:
-                logger.error("退役確認彈窗觸發零鑽石防護（%s），立即取消！", danger)
-                cancel = self.vision.ocr.find_first(
-                    img, KW["cancel"], roi=RETIRE_DIALOG_BUTTONS_ROI, boxes=full_boxes
-                )
-                if cancel:
-                    self.device.tap(cancel.cx, cancel.cy, label="取消危險退役彈窗")
-                else:
-                    self.device.tap(*POS["safe_blank"], label="取消退役")
-                self.device.sleep(1.0)
-                return False
-
-            dx1, dy1, dx2, dy2 = RETIRE_DIALOG_ROI
-            boxes = [b for b in full_boxes if dx1 <= b.cx <= dx2 and dy1 <= b.cy <= dy2]
-            dialog_text = " ".join(b.text for b in boxes)
-
-            if should_abort_retire_confirm_dialog(dialog_text, keep_rules):
-                logger.error("退役彈窗出現受保護艦船警告（%s），立即按取消煞車！", dialog_text[:50])
-                cancel = self.vision.ocr.find_first(
-                    img, KW["cancel"], roi=RETIRE_DIALOG_BUTTONS_ROI, boxes=full_boxes
-                )
-                if cancel:
-                    self.device.tap(cancel.cx, cancel.cy, label="緊急取消退役")
-                else:
-                    self.device.tap(*POS["safe_blank"], label="取消退役")
-                self.device.sleep(1.0)
-                return False
-
-            conf = self.vision.ocr.find_first(
-                img, KW["confirm"], roi=RETIRE_DIALOG_BUTTONS_ROI, boxes=full_boxes
-            )
-            if conf is not None:
-                self.device.tap(conf.cx, conf.cy, label="確認安全退役")
-                self.device.sleep(1.2)
-                continue
-
-            if self.nav.handle_common_popups(img, full_boxes):
-                self.device.sleep(0.9)
-                continue
-            break
-
-        self.device.tap(*POS["safe_blank"], label="關閉退役物資獎勵")
-        self.device.sleep(0.8)
-        return True

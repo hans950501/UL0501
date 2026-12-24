@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+import re
 import time
-from typing import Iterable
+from typing import Any, Callable, Iterable
 
 import cv2
 import numpy as np
@@ -13,9 +14,11 @@ import numpy as np
 from al_bot.config import LOGS_DIR
 from al_bot.device.adb import ADBDevice
 from al_bot.game.constants import KW, POS, ROI_REGIONS
+from al_bot.game.screen import BACKABLE_SCREENS, Screen, ScreenState, classify_screen, find_auto_summary_leave
 from al_bot.logger import get_logger
 from al_bot.vision.matcher import MatchResult, ScreenVision
 from al_bot.vision.ocr import OCRBox, ROI
+from al_bot.vision.text_norm import text_matches
 
 logger = get_logger("navigator")
 
@@ -73,6 +76,59 @@ def find_red_dialog_close_x(image: np.ndarray) -> tuple[int, int] | None:
             best_area = area
             best_pt = (x1 + x + cw // 2, y1 + y + ch // 2)
     return best_pt
+
+
+def find_story_skip(boxes: list[OCRBox]) -> tuple[int, int] | None:
+    """劇情對話右上角的「跳過」位置；要同一排也有「隱藏」才算（「自動」與「跳過」常被 OCR 併成一格）."""
+    top = [b for b in boxes if b.cy <= 65 and b.cx >= 900]
+    if not any(text_matches(b.text, ("隱藏",)) for b in top):
+        return None
+    skip = next((b for b in top if text_matches(b.text, ("跳過",))), None)
+    return (max(skip.x2 - 45, skip.cx), skip.cy) if skip is not None else None
+
+
+def read_story_choices(image: np.ndarray, boxes: list[OCRBox]) -> list[OCRBox]:
+    """劇情對話中央的選項（由上到下）；不是劇情畫面時回傳空清單.
+
+    選項是橫跨畫面的白色長條；背景地圖透出來的字（例如「脫離」）底下不是白的，不算.
+    """
+    if find_story_skip(boxes) is None:
+        return []
+
+    def on_white_bar(box: OCRBox) -> bool:
+        sides = [image[box.cy - 4 : box.cy + 4, x : x + 40] for x in (320, 920)]
+        return all(side.size > 0 and float(side.min()) >= 200 for side in sides)
+
+    found = (b for b in boxes if 540 <= b.cx <= 740 and 180 <= b.cy <= 500 and on_white_bar(b))
+    return sorted(found, key=lambda b: b.cy)
+
+
+def find_cancel_button(boxes: list[OCRBox], y1: int, y2: int) -> OCRBox | None:
+    """
+    找彈窗的取消鈕。「否」也可能是視窗內容裡的勾選項（例如計劃作戰的「是☐ 否☑」），
+    所以只有找不到「取消/放棄」時才當成按鈕.
+    """
+    area = [b for b in boxes if 280 <= b.cx <= 1000 and y1 <= b.cy <= y2]
+    for names in (("取消",), ("放弃", "放棄"), ("否",)):
+        hits = [b for b in area if b.norm_text in names]
+        if hits:
+            return max(hits, key=lambda b: b.cy)
+    return None
+
+
+def find_confirm_button(
+    boxes: list[OCRBox], roi: tuple[int, int, int, int] = (0, 0, 1280, 720)
+) -> OCRBox | None:
+    """
+    找可以點的「確定/確認」鈕：整格文字就是按鈕名稱才算（容許夾帶英數雜訊）。
+    提示句「確認海域事件已清理完畢！」曾被當成按鈕點下去。
+    """
+    x1, y1, x2, y2 = roi
+    for b in boxes:
+        words = "".join(re.findall(r"[\u4e00-\u9fff]", b.norm_text))
+        if x1 <= b.cx <= x2 and y1 <= b.cy <= y2 and words in ("确定", "确认", "確定", "確認", "好的"):
+            return b
+    return None
 
 
 def is_probability_info_popup(
@@ -196,11 +252,132 @@ class GameNavigator:
         self.save_error_screenshots = save_error_screenshots
         self.low_cpu_sleep_sec = max(0.5, low_cpu_sleep_sec)
         self.last_screenshot: np.ndarray | None = None
+        self.reward_popups = 0  # 順手關掉的「獲得道具」窗數量，讓任務能如實回報領了幾次
 
     def capture(self) -> np.ndarray:
         img = self.device.screenshot()
         self.last_screenshot = img
         return img
+
+    def look(self) -> tuple[np.ndarray, list[OCRBox], ScreenState]:
+        """截圖並判斷現在是哪個畫面（看懂畫面再行動的統一入口）."""
+        img = self.capture()
+        boxes = self.vision.ocr.scan(img)
+        return img, boxes, classify_screen(boxes)
+
+    def wait_for_screen(self, expected: Iterable[Screen], timeout: float = 8.0) -> ScreenState | None:
+        """等到畫面變成預期的其中一種；途中遇到干擾彈窗會先處理。逾時回傳 None."""
+        targets = frozenset(expected)
+        deadline = time.time() + timeout
+        while True:
+            img, boxes, state = self.look()
+            if state.screen in targets:
+                return state
+            if not self.vision.is_screen_dark(img) and self.handle_common_popups(img, boxes):
+                self.device.sleep(0.8)
+            if time.time() >= deadline:
+                logger.warning("等不到預期畫面 %s，目前是 %s", "/".join(t.value for t in targets), state)
+                return None
+            self.device.sleep(0.8)
+
+    def tap_and_expect(
+        self,
+        pos: tuple[int, int],
+        expected: Iterable[Screen],
+        *,
+        label: str,
+        attempts: int = 2,
+        timeout: float = 6.0,
+    ) -> ScreenState | None:
+        """點擊後確認畫面真的切換到預期頁；沒反應且畫面沒變時才重點一次."""
+        targets = frozenset(expected)
+        _, _, before = self.look()
+        for attempt in range(attempts):
+            self.device.tap(pos[0], pos[1], label=label if attempt == 0 else f"{label}(第{attempt + 1}次)")
+            self.device.sleep(1.0)
+            state = self.wait_for_screen(targets, timeout=timeout)
+            if state is not None:
+                return state
+            _, _, now = self.look()
+            if now.screen is not before.screen:
+                logger.warning("點擊「%s」後到了非預期畫面 %s，不再重複點擊", label, now)
+                return None
+        return None
+
+    def open_from_drawer(self, item: str | tuple[str, ...], expected: Iterable[Screen], *, label: str) -> bool:
+        """母港左側快捷抽屜 -> 指定項目旁的『前往』-> 確認到達（比從出擊/生活區繞路少好幾步）."""
+        if not self.return_to_main():
+            return False
+        if self.tap_and_expect(POS["main_shortcut_tab"], {Screen.DRAWER}, label="展開左側快捷抽屜") is None:
+            return False
+        _, boxes, state = self.look()
+        if state.screen is not Screen.DRAWER:
+            return False
+        title = self.vision.ocr.find_first(self.last_screenshot, item, roi=(20, 230, 260, 640), boxes=boxes)
+        if title is None:
+            logger.warning("快捷抽屜裡找不到「%s」", label)
+            return False
+        go = [
+            b for b in boxes
+            if 400 <= b.cx <= 540 and -10 <= b.cy - title.cy <= 60 and b.norm_text in ("前往", "领取", "完成")
+        ]
+        if not go:
+            logger.warning("快捷抽屜「%s」旁沒有前往按鈕", label)
+            return False
+        target = min(go, key=lambda b: abs(b.cy - title.cy - 20))
+        return self.tap_and_expect((target.cx, target.cy), expected, label=f"抽屜前往{label}") is not None
+
+    def open_from_main(self, label: str, pos: tuple[int, int], expected: Iterable[Screen]) -> bool:
+        """從母港底部列進入子頁：優先點 OCR 讀到的按鈕，並確認真的到達."""
+        if not self.return_to_main():
+            return False
+        _, boxes, state = self.look()
+        if state.screen is not Screen.MAIN:
+            return False
+        hit = self.vision.ocr.find_first(self.last_screenshot, label, roi=ROI_REGIONS["bottom_bar"], boxes=boxes)
+        return self.tap_and_expect(
+            (hit.cx, hit.cy) if hit else pos, expected, label=f"進入{label}"
+        ) is not None
+
+    def cancel_dialog(self, image: np.ndarray, boxes: list[OCRBox]) -> bool:
+        """關閉彈窗的安全作法：只點『取消』或紅 X，絕不點確定."""
+        cancel = find_cancel_button(boxes, 440, 700)
+        if cancel is not None:
+            self.device.tap(cancel.cx, cancel.cy, label="取消彈窗")
+            return True
+        red_x = find_red_dialog_close_x(image)
+        if red_x is not None:
+            self.device.tap(red_x[0], red_x[1], label="關閉彈窗紅X")
+            return True
+        return False
+
+    def confirm_dialogs(self, what: str, max_rounds: int = 4, stop_when: Callable[[list[Any]], bool] | None = None) -> str:
+        """逐層處理確認彈窗；每次點確定前都先做鑽石檢查.
+
+        stop_when：確認後接著跳出的視窗若符合條件，就留給呼叫的人處理（例如行動力補充），視為已確認.
+
+        回傳 "none"（沒有彈窗）/ "confirmed"（已確認且彈窗關閉）/ "blocked"（危險、看不懂或關不掉）.
+        """
+        confirmed = False
+        for _ in range(max_rounds):
+            img, boxes, state = self.look()
+            if state.screen is not Screen.DIALOG:
+                return "confirmed" if confirmed else "none"
+            if confirmed and stop_when is not None and stop_when(boxes):
+                return "confirmed"
+            danger = detect_dialog_gem_danger(img, boxes, self.vision)
+            if danger is not None:
+                logger.warning("「%s」的確認彈窗觸發零鑽石防護（%s），取消", what, danger)
+                self.cancel_dialog(img, boxes)
+                return "blocked"
+            ok = find_confirm_button(boxes, ROI_REGIONS["dialog_buttons"])
+            if ok is None:
+                self.cancel_dialog(img, boxes)
+                return "blocked"
+            self.device.tap(ok.cx, ok.cy, label=f"確認{what}")
+            self.device.sleep(1.2)
+            confirmed = True
+        return "blocked"
 
     def save_debug_screenshot(self, tag: str, image: np.ndarray | None = None) -> Path | None:
         if not self.save_error_screenshots:
@@ -229,10 +406,9 @@ class GameNavigator:
 
     def is_living_overlay(self, image: np.ndarray, boxes: list[OCRBox] | None = None) -> bool:
         """判斷目前是否開啟母港『生活區』彈窗（右側有『養成計劃 / 宿舍計劃 / 島嶼計劃』，排除學院地圖）."""
+        # 選單卡片上也印有 ACADEMY / DORM 英文，不能用單一關鍵字排除學院地圖
         scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
-        if self.vision.ocr.find_first(image, KW["academy_page_markers"], boxes=scanned) is not None:
-            return False
-        return self.vision.ocr.find_first(image, KW["living_overlay_markers"], boxes=scanned) is not None
+        return classify_screen(scanned).screen is Screen.LIVING
 
     def is_interactive_room(self, image: np.ndarray, boxes: list[OCRBox] | None = None) -> bool:
         """判斷目前是否卡在 3D 角色互動房間（右上角『隱藏』且無底部母港導航列）."""
@@ -285,28 +461,7 @@ class GameNavigator:
     def is_main_page(self, image: np.ndarray, boxes: list[OCRBox] | None = None) -> bool:
         """判斷目前是否在母港主頁（嚴格驗證底部導航列，排除公告/簽到/後宅/生活區/3D互動房/子頁）."""
         scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
-        if self.vision.ocr.find_first(image, KW["announcement"], boxes=scanned) is not None:
-            return False
-        if self.vision.ocr.find_first(image, KW["daily_checkin"], boxes=scanned) is not None:
-            return False
-        if self.vision.ocr.find_first(image, KW["event_list_page"], boxes=scanned) is not None:
-            return False
-        if self.is_dorm_page(image, scanned):
-            return False
-        if self.is_living_overlay(image, scanned):
-            return False
-        if self.is_interactive_room(image, scanned):
-            return False
-
-        bottom_hits = self._count_bottom_bar_hits(image, scanned)
-        if bottom_hits >= 3:
-            return True
-        if bottom_hits >= 2:
-            mx1, my1, mx2, my2 = ROI_REGIONS["main_battle_area"]
-            battle_boxes = [b for b in scanned if mx1 <= b.cx <= mx2 and my1 <= b.cy <= my2]
-            if self.vision.ocr.find_first(image, KW["battle_entry"], boxes=battle_boxes) is not None:
-                return True
-        return False
+        return classify_screen(scanned).screen is Screen.MAIN
 
     def handle_common_popups(
         self,
@@ -321,6 +476,7 @@ class GameNavigator:
         回傳 True 代表有處理到彈窗（呼叫端應重新截圖再判斷）。
         """
         scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
+        state = classify_screen(scanned)
 
         # 0. 最高優先：全域零鑽石消耗防呆（絕不點擊任何消耗鑽石/擴建/儲值視窗的確定！）
         gem_reason = detect_dialog_gem_danger(image, scanned, self.vision)
@@ -328,15 +484,7 @@ class GameNavigator:
             logger.error("【零鑽石防護攔截】偵測到疑似消耗鑽石/付費視窗（%s），立即自動取消！", gem_reason)
             self.save_debug_screenshot("gem_guard_blocked", image)
             # 僅比對真正的按鈕文字（絕不讓「否」子字串誤命中「是否花費 100 鑽石購買 3000 物資」內文！）
-            cancel = next(
-                (
-                    b for b in scanned
-                    if 280 <= b.cx <= 1000
-                    and 460 <= b.cy <= 620
-                    and b.norm_text in ("取消", "放弃", "放棄", "否")
-                ),
-                None,
-            )
+            cancel = find_cancel_button(scanned, 460, 620)
             if cancel is not None:
                 self.device.tap(cancel.cx, cancel.cy, label="零鑽石防護-取消")
             else:
@@ -350,6 +498,9 @@ class GameNavigator:
                     )
                     if x_btn is not None:
                         self.device.tap(x_btn.cx, x_btn.cy, label="零鑽石防護-關閉X")
+                    elif state.screen in BACKABLE_SCREENS:
+                        # 整頁商店（不是彈窗）：下方空白其實是商品，只能從左上角離開
+                        self.device.tap(*POS["top_back"], label="零鑽石防護-離開頁面")
                     else:
                         self.device.tap(*POS["safe_blank"], label="零鑽石防護-關閉")
             # 若此鑽石彈窗本身是「船塢已滿/擴充船塢」，先安全取消後再拋出 DockFullError 讓引擎自動整理船塢
@@ -384,6 +535,31 @@ class GameNavigator:
                 self.device.sleep(1.0)
                 return True
 
+        # 0d. 遊戲待機畫面（只剩時鐘）：點一下喚醒，原本的畫面會回來
+        if state.screen is Screen.STANDBY:
+            logger.info("遊戲在待機畫面，點一下喚醒")
+            self.device.tap(*POS["center"], label="喚醒待機畫面")
+            self.device.sleep(1.0)
+            return True
+
+        # 0d2. 劇情對話：按跳過；接著若問要不要跳過，確認前一樣先做鑽石檢查
+        # 出現選項時不能亂選也跳不過去，留給各任務決定
+        skip = find_story_skip(scanned)
+        if skip is not None and not read_story_choices(image, scanned):
+            logger.info("出現劇情對話，跳過")
+            self.device.tap(*skip, label="跳過劇情")
+            self.device.sleep(1.2)
+            _, asked, _ = self.look()
+            if any(text_matches(b.text, ("跳過",)) and b.cy > 150 for b in asked):
+                self.confirm_dialogs("跳過劇情")
+            return True
+
+        # 0e. 活動匯總是整頁：頁內也有『活動簽到』，點空白關不掉，必須按左上返回
+        if state.screen is Screen.EVENT_HUB:
+            logger.info("偵測到活動匯總頁，點左上返回")
+            self.device.tap(*POS["top_back"], label="活動匯總-返回")
+            return True
+
         # 1. 船塢已滿保護
         if self.vision.ocr.find_first(image, KW["dock_full"], boxes=scanned) is not None:
             self.save_debug_screenshot("dock_full", image)
@@ -398,7 +574,7 @@ class GameNavigator:
         # 2. 網路斷線重連
         if self.vision.ocr.find_first(image, KW["reconnect"], boxes=scanned) is not None:
             logger.warning("偵測到連線中斷/網路異常彈窗，嘗試點擊重連...")
-            btn = self.vision.ocr.find_first(image, KW["confirm"], boxes=scanned)
+            btn = find_confirm_button(scanned)
             if btn:
                 self.device.tap(btn.cx, btn.cy, label="斷線重連確認")
             else:
@@ -451,6 +627,8 @@ class GameNavigator:
         cont = self.vision.ocr.find_first(image, KW["continue_tap"], boxes=scanned)
         if cont is not None:
             logger.debug("關閉獲得獎勵/點擊繼續畫面")
+            if any(text_matches(b.text, ("獲得道具",)) for b in scanned):
+                self.reward_popups += 1
             self.device.tap(*POS["safe_blank"], label="點擊空白處繼續")
             return True
 
@@ -461,7 +639,7 @@ class GameNavigator:
             self.device.tap(*POS["top_home"], label="活動總覽-回主頁")
             return True
 
-        if self.vision.ocr.find_first(image, KW["daily_checkin"], boxes=scanned) is not None:
+        if state.screen is Screen.CHECKIN:
             logger.info("處理每日簽到彈窗")
             btn = self.vision.ocr.find_first(image, KW["claim_all"], boxes=scanned)
             if btn:
@@ -479,17 +657,24 @@ class GameNavigator:
             self.device.sleep(3.0)
 
         deadline = time.time() + timeout_sec
+        unknown_streak = 0
         while time.time() < deadline:
             img = self.capture()
             if self.vision.is_screen_dark(img):
-                self.device.sleep(2.0)
-                continue
-            boxes = self.vision.ocr.scan(img)
+                # 待機畫面偏暗，仍要辨識；真正全黑的過場不會有文字
+                boxes = self.vision.ocr.scan(img)
+                if classify_screen(boxes).screen is not Screen.STANDBY:
+                    self.device.sleep(2.0)
+                    continue
+            else:
+                boxes = self.vision.ocr.scan(img)
+            state = classify_screen(boxes)
+            logger.debug("啟動檢查：目前畫面 %s", state)
             if self.is_main_page(img, boxes):
                 logger.info("已確認進入碧藍航線母港主頁")
                 return
             # 若已經在大世界主畫面，也視為遊戲就緒
-            if self.vision.ocr.find_first(img, KW["opsi_overview"], boxes=boxes) is not None:
+            if state.screen in (Screen.OPSI_MAP, Screen.OPSI_OVERVIEW, Screen.OPSI_PORT):
                 logger.info("遊戲目前位於大型作戰介面，已就緒")
                 return
             if self.handle_common_popups(img, boxes):
@@ -512,12 +697,16 @@ class GameNavigator:
                 continue
             # 若啟動時遊戲已停在出擊頁或其他子頁面（大艦隊/科研/商店/每日/主線等），先返回母港
             top_bar_boxes = [b for b in boxes if b.cy <= 90]
-            if self.is_battle_menu(img, boxes) or self.vision.ocr.find_first(
-                img, ("MAX:", "大艦隊", "TASKLIST", "DAILYRAID", "軍部科研室", "補給商店"), boxes=top_bar_boxes
-            ) is not None:
-                logger.info("偵測到啟動時停留在遊戲子頁面，點擊左上角返回鍵回母港")
+            if (
+                state.screen in BACKABLE_SCREENS
+                or self.is_battle_menu(img, boxes)
+                or self.vision.ocr.find_first(img, ("MAX:", "TASKLIST"), boxes=top_bar_boxes) is not None
+            ):
+                logger.info("啟動時停留在%s，點擊左上角返回鍵回母港", state)
                 self.device.tap(*POS["top_back"], label="子頁面返回母港")
                 self.device.sleep(1.5)
+                continue
+            if self._leave_overlay(img, boxes, state):
                 continue
             # 若仍停留在雷電模擬器桌面，直接點擊「碧藍航線」圖示啟動
             if self.vision.ocr.find_first(img, ("雷電商店", "搜索熱門遊戲", "System Apps"), boxes=boxes) is not None:
@@ -527,21 +716,81 @@ class GameNavigator:
                     self.device.tap(al_icon.cx, max(40, al_icon.cy - 45), label="桌面啟動碧藍航線")
                     self.device.sleep(4.0)
                     continue
-            # 啟動初期可能停在標題動畫或未辨識到的公告，輕點下方安全區
-            self.device.tap(*POS["safe_blank"], label="啟動過場點擊")
+            # 啟動初期可能停在標題動畫：先輕點下方安全區，連續幾次都認不出來就改按返回
+            unknown_streak += 1
+            if unknown_streak % 4 == 0:
+                logger.info("連續 %d 次認不出畫面，改按左上返回", unknown_streak)
+                self.device.tap(*POS["top_back"], label="不明畫面-左上返回")
+            else:
+                self.device.tap(*POS["safe_blank"], label="啟動過場點擊")
             self.device.sleep(2.5)
 
         self.save_debug_screenshot("game_start_timeout")
         raise NavigationError(f"等待碧藍航線進入主頁超過 {timeout_sec} 秒")
 
+    def ensure_auto_battle(self, boxes: list[OCRBox]) -> bool:
+        """
+        自律被關掉時重新打開；有點擊回傳 True。
+        左上角文字是「按下去會做的事」：顯示「停止自律」代表正在自動，「自律戰鬥」代表已關閉。
+        """
+        off = next((b for b in boxes if b.cx <= 280 and b.cy <= 110 and text_matches(b.text, ("自律戰鬥",))), None)
+        if off is None:
+            return False
+        logger.info("自律戰鬥是關閉的，重新打開")
+        self.device.tap(off.cx, off.cy, label="打開自律戰鬥")
+        return True
+
+    def wait_out_battle(self, boxes: list[OCRBox], max_looks: int = 100) -> bool:
+        """待在戰鬥畫面直到戰鬥結束；期間只會打開自律，不碰暫停與返回。逾時回傳 False."""
+        logger.info("目前在戰鬥中，等待自動戰鬥結束...")
+        for _ in range(max_looks):  # 每次約 3 秒，一場戰鬥上限 3 分鐘
+            self.ensure_auto_battle(boxes)
+            self.device.sleep(2.5)
+            _, boxes, state = self.look()
+            if state.screen is not Screen.BATTLE:
+                return True
+        logger.warning("等待戰鬥結束逾時")
+        return False
+
+    def _leave_overlay(self, img: np.ndarray, boxes: list[OCRBox], state: ScreenState) -> bool:
+        """離開蓋在上層的畫面（抽屜、彈窗、戰鬥中、結算）；有處理回傳 True."""
+        if state.screen is Screen.DRAWER:
+            logger.info("快捷抽屜開著，點右側關閉")
+            self.device.tap(*POS["shortcut_dismiss"], label="關閉快捷抽屜")
+            self.device.sleep(1.0)
+            return True
+        if state.screen is Screen.BATTLE:
+            self.wait_out_battle(boxes)
+            return True
+        if state.screen is Screen.COMMISSION_RESULT:
+            self.device.tap(*POS["safe_blank"], label="關閉委託結算")
+            self.device.sleep(1.5)
+            return True
+        if state.screen is Screen.BATTLE_RESULT:
+            ok = self.vision.ocr.find_first(img, KW["confirm"], roi=(980, 600, 1280, 720), boxes=boxes)
+            pos = (ok.cx, ok.cy) if ok is not None else POS["safe_blank"]
+            self.device.tap(*pos, label="關閉戰鬥結算")
+            self.device.sleep(1.5)
+            return True
+        if state.is_dialog and self.cancel_dialog(img, boxes):
+            logger.info("為了返回母港，取消上層彈窗：%s", state)
+            self.device.sleep(1.2)
+            return True
+        return False
+
     def return_to_main(self, max_steps: int = 12) -> bool:
         """從任意子頁面或大型作戰安全返回母港主頁."""
+        state: ScreenState | None = None
         for step in range(max_steps):
             img = self.capture()
             if self.vision.is_screen_dark(img):
-                self.device.sleep(1.5)
-                continue
-            boxes = self.vision.ocr.scan(img)
+                boxes = self.vision.ocr.scan(img)
+                if classify_screen(boxes).screen is not Screen.STANDBY:
+                    self.device.sleep(1.5)
+                    continue
+            else:
+                boxes = self.vision.ocr.scan(img)
+            state = classify_screen(boxes)
             if self.is_main_page(img, boxes):
                 logger.debug("已回到母港主頁（耗時 %d 步）", step)
                 return True
@@ -560,6 +809,10 @@ class GameNavigator:
                     self.device.sleep(1.5)
                     continue
 
+            # 其他彈窗（退役/拆解/研發確認等）底下的返回鍵點不到，要先取消；抽屜與結算同理
+            if state.screen is not Screen.BATTLE and self._leave_overlay(img, boxes, state):
+                continue
+
             # 若卡在大世界 G.M. 系統，先點左上「退出G.M.系統」回作戰總覽
             gm_exit = self.vision.ocr.find_first(img, ("退出G.M.系統", "退出GM系統"), boxes=boxes)
             if gm_exit is not None:
@@ -569,8 +822,7 @@ class GameNavigator:
 
             # 若目前正在戰鬥畫面中，嚴禁點擊 (1234, 34)（那是暫停 ||）或 (58, 48)（停止自律）！
             if self.is_in_battle(img, boxes):
-                logger.info("目前仍在戰鬥中，等待自動戰鬥結束後再返回母港（不誤按暫停）...")
-                self.device.sleep(2.5)
+                self.wait_out_battle(boxes)
                 continue
 
             # 後宅嚴禁點擊右上角 (1234, 34)（那是「目前樓層 1F ⇄」，會跳出 500 鑽石開二層彈窗！）
@@ -622,7 +874,7 @@ class GameNavigator:
             self.device.sleep(1.2)
 
         self.save_debug_screenshot("return_main_failed")
-        logger.warning("嘗試 %d 步仍未能完全確認回到母港主頁", max_steps)
+        logger.warning("嘗試 %d 步仍未能完全確認回到母港主頁（最後畫面：%s）", max_steps, state)
         return False
 
     def find_and_tap(
@@ -669,6 +921,10 @@ class GameNavigator:
             self.device.sleep(1.0)
 
         if fallback_pos is not None:
+            state = classify_screen(full_boxes)
+            if not state.allows_blind_tap:
+                logger.warning("找不到 [%s]，且目前畫面是 %s，不使用固定座標盲點", label, state)
+                return None
             logger.info("未由 OCR/範本定位 [%s]，使用標準後備座標 %s", label, fallback_pos)
             self.device.tap(*fallback_pos, label=f"{label}(後備)")
             return MatchResult(
@@ -719,12 +975,52 @@ class GameNavigator:
         logger.info("等待戰鬥與結算完成（最長 %d 秒，連續作戰=%s）...", timeout_sec, expect_continuous)
         deadline = time.time() + timeout_sec
         saw_result = False
+        saw_battle = False
+        page_streak = 0
+        stalled = 0
+        not_started_since = time.time()
         while time.time() < deadline:
             self.device.sleep(self.low_cpu_sleep_sec)
             img = self.capture()
             if self.vision.is_screen_dark(img):
                 continue
             boxes = self.vision.ocr.scan(img)
+            state = classify_screen(boxes)
+
+            if state.screen is Screen.BATTLE:
+                saw_battle, page_streak, stalled = True, 0, 0
+                self.ensure_auto_battle(boxes)
+                continue
+            if expect_continuous:
+                leave = find_auto_summary_leave(boxes)
+                if leave is not None:
+                    logger.info("連續作戰結束（遊戲顯示合計獲得獎勵）")
+                    self.device.tap(leave.cx, leave.cy, label="離開合計獲得獎勵")
+                    self.device.sleep(1.5)
+                    return True
+                # 連續作戰時遊戲會自己跳過結算；多點一下會中斷自動作戰，停留多次才介入
+                if self.vision.ocr.find_first(img, KW["continue_tap"], boxes=boxes) is not None:
+                    stalled += 1
+                    if stalled < 4 and detect_dialog_gem_danger(img, boxes, self.vision) is None:
+                        saw_result = True
+                        continue
+                else:
+                    stalled = 0
+            # 連續兩次看到戰鬥以外的一般頁面，就是真的離開戰鬥了（不必等逾時）
+            if state.screen is Screen.MAIN or state.screen in BACKABLE_SCREENS - {Screen.SUBPAGE}:
+                page_streak += 1
+                left_battle = state.screen is not Screen.FORMATION and (saw_battle or saw_result)
+                if page_streak >= 2 and left_battle and not expect_continuous:
+                    logger.info("戰鬥已結束，回到 %s", state)
+                    return True
+                if not (saw_battle or saw_result) and time.time() - not_started_since > 30:
+                    logger.warning("按下出擊 30 秒後仍停在 %s，戰鬥沒有開始", state)
+                    self.save_debug_screenshot("battle_not_started", img)
+                    return False
+                if state.screen is Screen.FORMATION:
+                    continue
+            else:
+                page_streak = 0
 
             # 檢查異常彈窗（含船塢已滿、戰鬥暫停繼續）
             if self.handle_common_popups(img, boxes):
@@ -733,8 +1029,8 @@ class GameNavigator:
                 continue
 
             # 戰鬥結算常見確認按鈕
-            confirm = self.vision.ocr.find_first(img, KW["confirm"], boxes=boxes)
-            if confirm is not None:
+            confirm = find_confirm_button(boxes)
+            if confirm is not None and detect_dialog_gem_danger(img, boxes, self.vision) is None:
                 logger.info("偵測到戰鬥結算確認按鈕，點擊繼續")
                 self.device.tap(confirm.cx, confirm.cy, label="結算確認")
                 saw_result = True
@@ -744,7 +1040,7 @@ class GameNavigator:
                 # 單場模式：再檢查一次是否仍有下一層結算或再次前往
                 img2 = self.capture()
                 boxes2 = self.vision.ocr.scan(img2)
-                if self.vision.ocr.find_first(img2, KW["confirm"], boxes=boxes2) is None:
+                if find_confirm_button(boxes2) is None:
                     return True
                 continue
 

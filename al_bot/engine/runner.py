@@ -13,6 +13,7 @@ import numpy as np
 from al_bot.config import ConfigManager, DEFAULT_TASK_ORDER
 from al_bot.device.adb import ADBDevice
 from al_bot.device.ldplayer import LDPlayerController
+from al_bot.engine.instance_lock import InstanceBusyError, InstanceLock
 from al_bot.game.navigator import DockFullError, GameNavigator
 from al_bot.game.tasks import (
     BaseTask,
@@ -212,8 +213,11 @@ class BotRunner:
         ld = self._build_ldplayer()
         instance_idx = int(emu_cfg.get("instance_index", 0))
         started_successfully = False
+        lock = InstanceLock(instance_idx)
 
         try:
+            # 必須在碰模擬器之前取得：排程與桌面版曾同時操作同一台而互相搶畫面
+            lock.acquire()
             logger.info("=== 開始代打批次（觸發方式：%s，任務：%s）===", trigger, ", ".join(task_names))
             self.current_task = "準備雷電模擬器"
 
@@ -288,9 +292,23 @@ class BotRunner:
                         results.append(res)
                         self.last_results = [r.to_dict() for r in results]
                         break
+                    except InterruptedError:
+                        raise
+                    except Exception as exc:
+                        # 單一任務出錯不拖垮整批：記下失敗、回母港後繼續下一項
+                        logger.exception("任務【%s】發生異常，回母港後繼續下一項：%s", task.display_name, exc)
+                        nav.save_debug_screenshot(f"{t_key}_exception")
+                        results.append(TaskResult(task.display_name, False, f"執行異常：{exc}"))
+                        self.last_results = [r.to_dict() for r in results]
+                        nav.return_to_main()  # 若連裝置都斷線，這裡會再丟例外而結束整批
+                        break
 
             self.state = "idle"
             logger.info("=== 本次代打批次全部完成 ===")
+        except InstanceBusyError as exc:
+            self.state = "idle"
+            self.last_error = str(exc)
+            logger.warning("%s", exc)
         except InterruptedError as exc:
             self.state = "idle"
             self.last_error = str(exc)
@@ -307,6 +325,7 @@ class BotRunner:
                     ld.quit(instance_idx)
                 except Exception as exc:
                     logger.warning("自動關閉雷電模擬器失敗：%s", exc)
+            lock.release()
         return results
 
     # ------------------------------------------------------------------

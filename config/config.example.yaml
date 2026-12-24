@@ -64,7 +64,10 @@ daily_raids:
     maritime_attack: true
     fierce_assault: true
     supply_line_disruption: true
-  max_attempts_per_raid: 3
+    armament_training: true
+  tactical_type: 航空  # 戰術研修刷哪一種：航空 / 炮擊 / 雷擊 / 平均（三種各一次）
+  escort_type: 火力  # 商船護送打哪一種：火力 / 空域 / 平均（輪流）
+  max_attempts_per_raid: 4
 
 daily_hard:
   enabled: true
@@ -151,6 +154,7 @@ research:
   disabled_types:
     - 'cube_project'
   use_free_refresh: true
+  coin_min_reserve: 0  # 做完會讓物資低於這個數量的科研不選
 
 pvp:
   enabled: true
@@ -173,8 +177,9 @@ event_shop:
   buy_appearance_box: false
   buy_keywords:
     - '心智魔方'
-    - '教科書'
+    - '教材'  # 技能書；整個清單清空代表都不買
     - '心智單元'
+  coin_min_reserve: 0  # 物資低於這個數量就不買
   appearance_box_keywords:
     - '外觀裝備箱'
     - '外觀科技箱'
@@ -207,41 +212,55 @@ opsi_shop:
   enabled: true
   visit_all_four_ports: true
   priority_order:
+    - 'special_token'
     - 'ur_design_plan'
+    - 'top_secret_plan'
+    - 'ssr_design_plan'
+    - 'gear_lab_gold_mat'
+    - 'research_crate'
+    - 'breakthrough_parts'
     - 't4_general'
     - 't4_aircraft'
     - 't4_main_gun'
     - 't4_torpedo'
     - 't4_aa_gun'
-    - 'gear_lab_gold_mat'
+    - 'regular_plan'
+    - 'research_crate_low'
+    - 'gear_lab_purple_mat'
     - 'abyssal_logger'
     - 'obscure_logger'
-    - 'ssr_design_plan'
-    - 'gear_lab_purple_mat'
     - 'ap_box'
-    - 'tuning_sample'
     - 't3_parts'
+    - 'tuning_sample'
     - 'ssr_cat_box'
     - 'meta_crystal'
     - 'repair_kit'
     - 'coin_clear_all'
   enabled_items:
+    - 'special_token'
     - 'ur_design_plan'
+    - 'top_secret_plan'
+    - 'ssr_design_plan'
+    - 'gear_lab_gold_mat'
+    - 'research_crate'
+    - 'breakthrough_parts'
     - 't4_general'
     - 't4_aircraft'
     - 't4_main_gun'
     - 't4_torpedo'
     - 't4_aa_gun'
-    - 'gear_lab_gold_mat'
+    - 'regular_plan'
+    - 'research_crate_low'
+    - 'gear_lab_purple_mat'
     - 'abyssal_logger'
     - 'obscure_logger'
-    - 'ssr_design_plan'
-    - 'gear_lab_purple_mat'
     - 'ap_box'
-    - 'tuning_sample'
     - 't3_parts'
+    - 'tuning_sample'
   custom_buy_keywords: []
   max_purchases_per_port: 16
+  coin_min_reserve: 0  # 掃貨時至少留下多少黃幣（作戰補給憑證）不花
+  auto_buy_archive_logger: false  # 用兌換券換「檔案座標記錄儀」（800 張，每次最多一個，有未完成的檔案任務時不換）
 
 opsi:
   enabled: true
@@ -249,16 +268,37 @@ opsi:
   fleet_index: 1
   auto_use_ap_box: true
   ap_box_min_reserve: 0
+  submit_coin_missions: false  # 交黃幣就能完成的任務（補給兌換/塞壬研究，每個約 1000 黃幣）要不要交
+  max_coin_submission: 3000  # 單一任務最多交出多少黃幣，超過就不交
+  max_token_submission: 0  # 單一任務最多交出幾張特別兌換憑證（海域探索要 20 張，換海域座標記錄儀）；0＝不交
+  mission_priority:  # 日常任務先後，越前面越先接、先做
+  - fleet_drill  # 艦隊演習
+  - archive  # 檔案任務
+  - port_defense  # 港口防禦
+  - sea_explore  # 海域探索
+  - siren_hunt  # 塞壬殲滅
+  - escort  # 商船護衛
+  - siren_clear  # 塞壬清理
+  - field_test  # 實驗測試
+  - siren_research  # 塞壬研究（要交黃幣）
+  - salvage  # 物資打撈
+  - lane_keep  # 航道維護
+  - recovery  # 物資回收
+  - supply_exchange  # 補給兌換（要交黃幣）
+  mission_disabled: []  # 不接也不做的任務種類，例如 [recovery, lane_keep]
   auto_use_tuning_items: true
   port_missions: true
   clear_obscure_zones: true
-  clear_abyssal_zones: true
+  clear_abyssal_zones: false  # 用塞壬座標打深淵海域（每次 80~100 行動力，艦隊夠強再開）
+  abyssal_fleet_relay: true  # 深淵旗艦一支艦隊打不完時，換其他艦隊接著打（關閉＝只用目前的艦隊）
+  abyssal_max_corrosion: 4  # 深淵海域最高打到哪個侵蝕等級（4~6），超過的座標先留著
   clear_stronghold: true
   use_strategic_search: true
   farm_safe_zone: true
   safe_zone_corrosion: 5
   safe_zone_max_loops: 10
-  auto_repair_at_port: true
+  auto_repair_at_port: true  # 有艦隊戰損時到港口船塢修理（花黃幣，不花鑽石）
+  repair_max_coins: 5000  # 一次修理最多花多少黃幣，超過就不修；0＝不修
 
 web:
   host: '127.0.0.1'

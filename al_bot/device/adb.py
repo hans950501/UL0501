@@ -31,6 +31,10 @@ class DeviceError(RuntimeError):
     """ADB 或模擬器通訊失敗異常."""
 
 
+# 單次截圖的最多嘗試次數
+CAPTURE_ATTEMPTS = 6
+
+
 class ADBDevice:
     """管理單一雷電模擬器的 ADB 連線、畫面擷取與觸控操作."""
 
@@ -142,7 +146,23 @@ class ADBDevice:
         return self.serial
 
     def capture_raw(self) -> np.ndarray:
-        """擷取裝置原始 BGR 畫面."""
+        """
+        擷取裝置原始 BGR 畫面。電腦忙碌時偶爾會逾時；截圖不影響遊戲，可以安全重試，
+        避免一次卡頓就讓打到一半的任務整個中斷（點擊則不重試，以免重複點到）。
+        """
+        for attempt in range(1, CAPTURE_ATTEMPTS + 1):
+            try:
+                return self._capture_once()
+            except DeviceError as exc:
+                if attempt == CAPTURE_ATTEMPTS:
+                    raise
+                logger.warning("截圖失敗（第 %d/%d 次）：%s，稍後重試", attempt, CAPTURE_ATTEMPTS, exc)
+                self.sleep(min(8.0, 2.0 * attempt))
+                if self.serial and ":" in self.serial:
+                    self._run_adb(["connect", self.serial], with_serial=False, timeout=10)
+        raise DeviceError("截圖失敗")
+
+    def _capture_once(self) -> np.ndarray:
         self._check_stop()
         proc = self._run_adb(["exec-out", "screencap", "-p"], timeout=15, binary=True)
         if proc.returncode != 0 or not proc.stdout:

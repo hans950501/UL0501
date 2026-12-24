@@ -13,6 +13,7 @@ from al_bot.config import (
     ConfigManager,
     DEFAULT_TASK_ORDER,
     GUILD_LOGISTICS_ITEMS,
+    OPSI_MISSION_ITEMS,
     OPSI_SHOP_ITEMS,
     OPSI_SHOP_RECOMMENDED_ENABLED,
     RESEARCH_TYPES,
@@ -90,6 +91,7 @@ def _make_handler(ctx: _AppContext):
                             "_meta": {
                                 "research_types": RESEARCH_TYPES,
                                 "guild_items": GUILD_LOGISTICS_ITEMS,
+                                "opsi_mission_items": OPSI_MISSION_ITEMS,
                                 "opsi_shop_items": OPSI_SHOP_ITEMS,
                                 "opsi_shop_recommended": OPSI_SHOP_RECOMMENDED_ENABLED,
                                 "task_order_items": TASK_ORDER_ITEMS,
