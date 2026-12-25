@@ -480,6 +480,10 @@ class CommissionChoice:
     is_major: bool
 
 
+# 任務頁左側分頁由上到下：全部、主線、支線、每日、每週、活動
+MISSION_TAB_ROWS = (175, 273, 372, 470, 569, 667)
+
+
 # =====================================================================
 # 每日例行任務主類別
 # =====================================================================
@@ -576,8 +580,7 @@ class DailyRoutineTask(BaseTask):
                 results.append(f"{label}已點(沒讀到待領數字)")
             logger.info("快捷抽屜：%s", results[-1])
 
-        self.device.tap(*POS["shortcut_dismiss"], label="關閉快捷抽屜")
-        self.device.sleep(0.7)
+        # 抽屜留著給接下來的委託用；要回母港的步驟會自己關
         return "、".join(results) if results else "無可領取項目"
 
     @staticmethod
@@ -599,7 +602,9 @@ class DailyRoutineTask(BaseTask):
         dispatched = 0
         free: int | None = None
         failed: set[str] = set()
-        for _ in range(8):
+        waiting: list[CommissionChoice] | None = None  # 看過一次就記住，派完再照順序挑，不用每派一個就重看兩個頁籤
+        fresh = False  # 清單是不是剛看完、還沒派過任何一個
+        for _ in range(12):
             free = self._read_free_fleets()
             if free is None:
                 if not self._open_commission_page():
@@ -611,13 +616,16 @@ class DailyRoutineTask(BaseTask):
             if free <= 0:
                 logger.info("可派出艦隊已全部派出")
                 break
-            choice = self._find_best_commission(rules, failed)
-            if choice is None:
+            if not waiting and not fresh:
+                waiting, fresh = self._list_commissions(rules, failed), True
+            if not waiting:
                 logger.info("還有 %d 隊可派，但列表上沒有可派的委託", free)
                 break
+            choice = waiting.pop(0)
             logger.info("派遣委託（剩 %d 隊，分數=%d）：%s", free, choice.score, choice.title)
             if self._dispatch_commission(choice, rules, free):
                 dispatched += 1
+                fresh = False
             else:
                 failed.add(choice.key)
                 logger.warning("委託「%s」沒有派成功，改試下一個", choice.title)
@@ -628,6 +636,7 @@ class DailyRoutineTask(BaseTask):
 
     def _open_commission_page(self) -> bool:
         """優先用快捷抽屜直達委託頁，失敗才走出擊選單."""
+        self._commission_tab, self._commission_scrolled = None, 0  # 重新進頁面時清單在最上面
         arrived = {Screen.COMMISSION, Screen.COMMISSION_RESULT, Screen.REWARD}
         # 有完成的委託時，第一次點入口只會跳結算並留在抽屜，要結算完再進一次
         for _ in range(3):
@@ -677,16 +686,32 @@ class DailyRoutineTask(BaseTask):
         return None
 
     def _select_commission_tab(self, urgent: bool) -> bool:
-        """切到「緊急 / 每日」頁籤並捲回最上方."""
+        """切到「緊急 / 每日」頁籤；已經在那一頁就不再點，往下捲過才捲回最上方."""
+        if self._commission_tab == urgent:
+            if self._commission_scrolled:
+                self._scroll_commissions(up=True)
+            return True
         _, boxes, _ = self.nav.look()
         tab = find_text(boxes, "緊急" if urgent else "每日", (0, 120, 110, 330))
         if tab is None:
             return False
         self.device.tap(tab.cx, tab.cy, label="委託頁籤-緊急" if urgent else "委託頁籤-每日")
         self.device.sleep(0.9)
-        self.device.swipe(640, 250, 640, 620, duration_ms=350)
-        self.device.sleep(0.8)
+        self._commission_tab = urgent
+        if self._commission_scrolled:
+            self._scroll_commissions(up=True)
         return True
+
+    def _scroll_commissions(self, *, up: bool) -> None:
+        if up:
+            for _ in range(self._commission_scrolled):
+                self.device.swipe(640, 250, 640, 620, duration_ms=350)
+                self.device.sleep(0.6)
+            self._commission_scrolled = 0
+        else:
+            self.device.swipe(640, 560, 640, 250, duration_ms=500)
+            self.device.sleep(0.9)
+            self._commission_scrolled += 1
 
     def _claim_finished_commissions(self) -> None:
         for urgent in (False, True):
@@ -704,9 +729,9 @@ class DailyRoutineTask(BaseTask):
                 self.device.tap(done.cx, done.cy, label="收取已完成委託")
                 self.device.sleep(1.4)
 
-    def _find_best_commission(self, rules: dict[str, Any], failed: set[str]) -> CommissionChoice | None:
-        """掃描兩個頁籤（含往下捲動的部分），找出評分最高、尚未進行的委託."""
-        best: CommissionChoice | None = None
+    def _list_commissions(self, rules: dict[str, Any], failed: set[str]) -> list[CommissionChoice]:
+        """兩個頁籤（含往下捲動的部分）各看一次，回傳尚未進行的委託，評分高的在前面."""
+        found: dict[str, CommissionChoice] = {}
         for urgent in (True, False):
             if not self._select_commission_tab(urgent):
                 continue
@@ -714,14 +739,13 @@ class DailyRoutineTask(BaseTask):
             for page in range(3):
                 choices, all_keys = self._scan_commission_cards(rules, urgent, page)
                 for c in choices:
-                    if c.key not in failed and (best is None or c.score > best.score):
-                        best = c
+                    if c.key not in failed:
+                        found.setdefault(c.key, c)
                 if not all_keys - seen:
                     break  # 捲到底了
                 seen |= all_keys
-                self.device.swipe(640, 560, 640, 250, duration_ms=500)
-                self.device.sleep(0.9)
-        return best
+                self._scroll_commissions(up=False)
+        return sorted(found.values(), key=lambda c: -c.score)
 
     def _scan_commission_cards(
         self, rules: dict[str, Any], urgent: bool, page: int
@@ -764,8 +788,7 @@ class DailyRoutineTask(BaseTask):
             target = next((c for c in cards if c.key == choice.key), None)
             if target is not None:
                 break
-            self.device.swipe(640, 560, 640, 250, duration_ms=500)
-            self.device.sleep(0.9)
+            self._scroll_commissions(up=False)
         if target is None:
             logger.info("列表上找不到「%s」了", choice.title)
             return False
@@ -1097,12 +1120,13 @@ class DailyRoutineTask(BaseTask):
             return "未找到後宅入口"
 
         self.device.sleep(2.5)
-        dorm_chk = self.nav.capture()
-        dorm_boxes = self.vision.ocr.scan(dorm_chk)
-        if self.nav.handle_common_popups(dorm_chk, dorm_boxes):
-            self.device.sleep(1.0)
+        for _ in range(4):  # 進門時可能先跳經驗結算，也可能還在讀取
             dorm_chk = self.nav.capture()
             dorm_boxes = self.vision.ocr.scan(dorm_chk)
+            if self.nav.is_dorm_page(dorm_chk, dorm_boxes):
+                break
+            self.nav.handle_common_popups(dorm_chk, dorm_boxes)
+            self.device.sleep(1.2)
         if not self.nav.is_dorm_page(dorm_chk, dorm_boxes):
             logger.warning("未確認進入後宅介面，中止後宅操作避免誤點其他頁面")
             self.nav.save_debug_screenshot("dorm_enter_failed", dorm_chk)
@@ -1213,9 +1237,9 @@ class DailyRoutineTask(BaseTask):
         return "、".join(notes)
 
     def _claim_guild_supply(self) -> bool:
-        """右下角補給：只有按鈕寫『領取』才點（『已領取』點下去會打開機率說明）."""
+        """右下角補給：只有按鈕寫『領取』或『領取獎勵』才點（『已領取』點下去會打開機率說明）."""
         _, boxes, _ = self.nav.look()
-        btn = next((b for b in boxes if b.cx >= 1050 and b.cy >= 580 and b.norm_text == "领取"), None)
+        btn = next((b for b in boxes if b.cx >= 1050 and b.cy >= 580 and b.norm_text in ("领取", "领取奖励")), None)
         if btn is None:
             return False
         self.device.tap(btn.cx, btn.cy, label="領取大艦隊補給")
@@ -1277,28 +1301,40 @@ class DailyRoutineTask(BaseTask):
             return "未找到任務頁"
         self.device.sleep(1.8)
 
+        claimed = self._claim_missions_on_tab()
+        # 「全部」分頁不含每週任務：左側還有紅點的分頁各進去收一次
+        for y in MISSION_TAB_ROWS[1:]:
+            if self.vision.has_red_dot(self.nav.capture(), (72, y - 72, 106, y - 36)):
+                self.device.tap(51, y, label="任務分頁（有紅點）")
+                self.device.sleep(1.5)
+                claimed += self._claim_missions_on_tab()
+        return f"領取{claimed}批"
+
+    def _claim_missions_on_tab(self) -> int:
+        """在目前的任務分頁領到沒有可領的為止：先按「全部領取」，沒有才按亮著紅點的單項「領取」."""
         claimed = 0
-        for _ in range(5):
+        for _ in range(12):
             img = self.nav.capture()
             boxes = self.vision.ocr.scan(img)
             if self.nav.handle_common_popups(img, boxes):
                 self.device.sleep(0.8)
                 continue
-            btn = self.vision.find_button(
-                img,
-                template_name="btn_claim_all",
-                keywords=KW["claim_all"],
-                ocr_boxes=boxes,
+            if claimed >= 5:
+                break
+            btn = find_text(boxes, ("全部領取", "一鍵領取", "領取全部"), (960, 0, 1190, 75)) or next(
+                (
+                    b for b in boxes
+                    if b.norm_text == "领取" and b.cx >= 1100
+                    and self.vision.has_red_dot(img, (1218, b.cy - 80, 1264, b.cy - 40))
+                ),
+                None,
             )
             if btn is None:
                 break
-            self.device.tap(btn.cx, btn.cy, label="一鍵領取任務獎勵")
+            self.device.tap(btn.cx, btn.cy, label="領取任務獎勵")
             self.device.sleep(1.5)
-            self.device.tap(*POS["safe_blank"], label="關閉任務獎勵彈窗")
-            self.device.sleep(0.8)
             claimed += 1
-
-        return f"領取{claimed}批"
+        return claimed
 
     # ------------------------------------------------------------------
     # 6. 郵件一鍵領取
@@ -1372,3 +1408,18 @@ class DailyRoutineTask(BaseTask):
             label=f"進入{label}",
         )
         return hit is not None
+
+
+class MissionClaimTask(DailyRoutineTask):
+    """其他任務打完後再領一次任務獎勵；由執行引擎自動安排，不在任務清單裡."""
+
+    task_id = "mission_claim"
+    display_name = "再領任務獎勵"
+
+    def run(self) -> TaskResult:
+        res = self._run_missions()
+        if res.startswith("未"):
+            self.nav.return_to_main()
+            res = self._run_missions()
+        self.nav.return_to_main()
+        return TaskResult(self.display_name, not res.startswith("未"), f"任務獎勵：{res}")

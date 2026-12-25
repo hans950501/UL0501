@@ -1,9 +1,8 @@
 """碧藍航線繁中服自動代打工具（雷電模擬器版）統一進入點.
 
 常用啟動方式：
-  python main.py                  # 啟動輕量 Web 控制台 + 內建每日排程器（自動開啟瀏覽器）
-  python main.py --no-browser     # 啟動 Web 控制台 + 排程器（不自動開瀏覽器）
-  python main.py --daemon         # 純背景低資源每日排程常駐（不開 Web 伺服器）
+  python main.py                  # 啟動輕量 Web 控制台（自動開啟瀏覽器）
+  python main.py --no-browser     # 啟動 Web 控制台（不自動開瀏覽器）
   python main.py --run all        # 無頭執行一次（每日副本 + 每日例行 + 大型作戰）後立即退出
   python main.py --run daily      # 無頭執行一次每日副本 + 每日例行
   python main.py --run opsi       # 無頭執行一次大型作戰
@@ -15,14 +14,13 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-import time
 import webbrowser
 
 from al_bot.config import ConfigManager
 from al_bot.device.adb import ADBDevice
 from al_bot.device.ldplayer import LDPlayerController
+from al_bot.engine.auto_sleep import last_input_tick, sleep_when_unattended
 from al_bot.engine.runner import BotRunner
-from al_bot.engine.scheduler import DailyScheduler
 from al_bot.logger import get_logger, setup_logging
 from al_bot.web.server import start_web_server
 
@@ -94,7 +92,8 @@ def main(argv: list[str] | None = None) -> int:
         ],
         help="立即無頭執行指定任務並結束",
     )
-    parser.add_argument("--daemon", action="store_true", help="純背景低資源每日排程常駐（不啟動 Web UI）")
+    parser.add_argument("--sleep-after", action="store_true", help="搭配 --run：跑完且沒有人在用電腦時，讓電腦睡眠")
+    parser.add_argument("--daemon", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--no-browser", action="store_true", help="啟動 Web 控制台時不自動開啟瀏覽器")
     parser.add_argument("--host", type=str, default=None, help="覆寫 Web 伺服器監聽位址")
     parser.add_argument("--port", type=int, default=None, help="覆寫 Web 伺服器埠號")
@@ -110,31 +109,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.test_adb:
         return _cmd_test_adb(cfg_mgr)
 
+    if args.daemon:
+        logger.error("--daemon 已移除：每日排程改用 Windows 工作排程器，請在控制台「每日自動排程」設定，不必常駐程式")
+        return 2
+
     runner = BotRunner(cfg_mgr)
 
     # 模式 1：無頭單次執行（最適合 Windows 工作排程器，平時 0 MB 佔用）
     if args.run:
+        input_before = last_input_tick() if args.sleep_after else None
         results = runner.run_sync(args.run, trigger="命令列無頭執行")
+        if args.sleep_after:
+            sleep_when_unattended(runner, input_before)
         ok = all(r.success for r in results) if results else not runner.last_error
         return 0 if ok else 1
 
-    scheduler = DailyScheduler(cfg_mgr, runner)
-    scheduler.start()
-
-    # 模式 2：純背景排程常駐
-    if args.daemon:
-        logger.info("已進入純背景低資源排程模式，按 Ctrl+C 結束。")
-        try:
-            while True:
-                time.sleep(60)
-        except KeyboardInterrupt:
-            logger.info("正在安全關閉背景排程器...")
-            runner.stop()
-            scheduler.stop()
-            return 0
-
-    # 模式 3：輕量本機 Web 控制台 + 背景排程器
-    server = start_web_server(cfg_mgr, runner, scheduler, host=args.host, port=args.port)
+    # 模式 2：輕量本機 Web 控制台
+    server = start_web_server(cfg_mgr, runner, host=args.host, port=args.port)
     bind_host, bind_port = server.server_address
     url = f"http://{bind_host}:{bind_port}"
     if not args.no_browser:
@@ -143,14 +134,13 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
 
-    logger.info("請在瀏覽器開啟控制台：%s（關閉瀏覽器分頁不影響背景自動排程，按 Ctrl+C 結束程式）", url)
+    logger.info("請在瀏覽器開啟控制台：%s（按 Ctrl+C 結束程式；每日排程由 Windows 執行，關掉控制台也會跑）", url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        logger.info("正在關閉 Web 控制台與排程器...")
+        logger.info("正在關閉 Web 控制台...")
     finally:
         runner.stop()
-        scheduler.stop()
         server.server_close()
     return 0
 

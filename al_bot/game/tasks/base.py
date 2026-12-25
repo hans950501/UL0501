@@ -4,9 +4,17 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any
 
 from al_bot.game.navigator import GameNavigator
+
+
+def seconds_to_daily_reset(now: datetime | None = None) -> float:
+    """離半夜 12 點換日還有幾秒；換日後沒領的任務獎勵就沒了，也不會寄到信箱."""
+    cur = now or datetime.now()
+    midnight = (cur + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return (midnight - cur).total_seconds()
 
 
 @dataclass

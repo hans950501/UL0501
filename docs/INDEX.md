@@ -21,6 +21,7 @@
 | 每日任務、委託、學院、科研 | `al_bot/game/tasks/daily_*.py`、`research.py` | `tests/test_core.py` |
 | 船塢整理 | `al_bot/game/tasks/dock_cleanup.py` | `tests/test_dock_flow.py`、`tests/test_core.py` |
 | 大型作戰與商店 | `al_bot/game/tasks/opsi*.py` | `tests/test_screen.py`（畫面判讀）＋ 實機 |
+| 大世界打法與依據 | [OPSI_STRATEGY.md](OPSI_STRATEGY.md) | — |
 | 排程與執行（含防止兩個程式同時操作） | `al_bot/engine/` | `tests/test_core.py`、`tests/test_screen.py` |
 | Web 控制台 | `al_bot/web/` | `tests/test_core.py` |
 | 打包 Windows 發行版 | `packaging/build.ps1`、`packaging/azurlane_bot.spec` | `tests/test_core.py`（`_project_root`）＋ 實機執行 exe |

@@ -8,12 +8,20 @@
     即可實現「時間到自動開雷電 -> 刷完每日與大世界 -> 自動關模擬器釋放記憶體」。
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -Times "00:20","20:00" -Tasks "all"
+.EXAMPLE
+    # 白天只收菜、晚上全部，睡眠時會喚醒電腦
+    powershell -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -Times "08:00,12:00" -Tasks "daily_routine research" -Wake
+    powershell -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -Times "22:00" -Tasks "all" -TaskName "AzurLaneAutoNight" -Wake
 #>
 
 param(
     [string[]]$Times = @("00:20", "20:00"),
     [string]$Tasks = "all",
-    [string]$TaskName = "AzurLaneAutoDaily"
+    [string]$TaskName = "AzurLaneAutoDaily",
+    # 電腦在睡眠時先喚醒再執行（關機無法喚醒；電源選項要允許喚醒計時器）
+    [switch]$Wake,
+    # 跑完後讓電腦睡眠（有人在用電腦或別的模擬器還在跑時不會睡，睡前有 60 秒可以取消）
+    [switch]$SleepAfter
 )
 
 $ErrorActionPreference = "Stop"
@@ -52,6 +60,7 @@ if ($ParsedTimes.Count -eq 0) {
 }
 
 $ArgString = "$ArgPrefix--run $Tasks"
+if ($SleepAfter) { $ArgString += " --sleep-after" }
 $Action = New-ScheduledTaskAction -Execute $Executable -Argument $ArgString -WorkingDirectory $ProjectRoot
 
 $Triggers = @()
@@ -63,8 +72,9 @@ $Settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `
-    -ExecutionTimeLimit (New-TimeSpan -Hours 2) `
-    -MultipleInstances IgnoreNew
+    -ExecutionTimeLimit (New-TimeSpan -Hours 4) `
+    -MultipleInstances IgnoreNew `
+    -WakeToRun:$Wake
 
 Register-ScheduledTask `
     -TaskName $TaskName `

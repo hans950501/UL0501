@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import calendar
 import re
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 import cv2
@@ -85,7 +87,7 @@ OPSI_SHOP_PATTERNS: dict[str, tuple[tuple[str, ...], ...]] = {
         ),
     ),
     "gear_lab_purple_mat": (("電子元件", "合金", "火藥", "鋼", "研發箱", "素材", "材料"),),
-    "abyssal_logger": (("深淵",),),
+    "abyssal_logger": (("深淵", "塞壬座標"),),
     "obscure_logger": (("隱秘", "座標記錄", "記錄儀"),),
     "ap_box": (("行動力", "能源補給箱", "作戰補給箱"),),
     "tuning_sample": (("適性", "樣本", "效能樣本", "資訊記錄儀", "信息記錄儀"),),
@@ -173,6 +175,30 @@ def score_opsi_shop_item(
     return 10000 - rank * 200, item_id
 
 
+def days_to_reset(today: date | None = None) -> int:
+    """離大世界每月重置還有幾天（含今天，最後一天是 1）."""
+    today = today or date.today()
+    return calendar.monthrange(today.year, today.month)[1] - today.day + 1
+
+
+def wants_ap_boxes(shop_cfg: dict[str, Any]) -> bool:
+    """玩家的掃貨清單有沒有勾能源補給箱."""
+    return bool(shop_cfg.get("enabled", True)) and score_opsi_shop_item("能源補給箱", shop_cfg, 1000)[1] == "ap_box"
+
+
+def is_poor_logger(item_id: str, price: int | None, opsi_cfg: dict[str, Any]) -> bool:
+    """
+    不划算的座標記錄儀：最低級的海域記錄儀（1000 黃幣，獎勵太少），以及艦隊設定不打的深淵。
+    塞壬記錄儀的標價：侵蝕 4 是 36000、5 是 60000、6 是 100000 黃幣。
+    """
+    if item_id == "obscure_logger":
+        return not opsi_cfg.get("clear_obscure_zones", True) or (price is not None and price <= 1000)
+    if item_id == "abyssal_logger":
+        level = 4 if price is None or price < 60000 else 5 if price < 100000 else 6
+        return not opsi_cfg.get("clear_abyssal_zones", False) or level > int(opsi_cfg.get("abyssal_max_corrosion", 4))
+    return False
+
+
 @dataclass
 class StoreCard:
     """港口商店清單上的一格商品."""
@@ -186,6 +212,18 @@ class StoreCard:
     locked: bool = False
     tab: int = 0
     page: int = 0
+
+
+def is_covered(card: StoreCard) -> bool:
+    """右下角的「批量購買」按鈕會蓋住最下排右邊兩格的標價與次數，讀到的不能信."""
+    return card.cx >= 880 and card.cy >= 575
+
+
+def same_store_page(a: list[StoreCard], b: list[StoreCard]) -> bool:
+    """捲動前後是不是同一個畫面（已到底）。品名結尾的「..」每次辨識會不一樣，只比前面幾個字."""
+    return len(a) == len(b) and all(
+        x.name[:4] == y.name[:4] and x.left == y.left and x.cx == y.cx and abs(x.cy - y.cy) <= 4 for x, y in zip(a, b)
+    )
 
 
 def find_max_button(boxes: list[Any]) -> Any | None:
@@ -221,7 +259,8 @@ def read_store_cards(img: np.ndarray, boxes: list[Any]) -> list[StoreCard]:
             continue
         same_col = [x for x in boxes if abs(x.cx - b.cx) <= 85 and round((x.cx - 418) / 160) == col]
         price = next(
-            (int(x.text) for x in same_col if 22 <= x.cy - b.cy <= 46 and re.fullmatch(r"\d{1,6}", x.text.strip())), None
+            # 0 開頭的不是標價（實機把 50 讀成 05，結果當成 5 一直買不成），留給放大重讀
+            (int(x.text) for x in same_col if 22 <= x.cy - b.cy <= 46 and re.fullmatch(r"0|[1-9]\d{0,5}", x.text.strip())), None
         )
         below = [x.text for x in same_col if 50 <= x.cy - b.cy <= 78]
         stock = next((m for m in (re.search(r"(\d+)\s*/\s*\d+", s) for s in below) if m), None)
@@ -279,11 +318,14 @@ def bought_quantity(shown: int, before: int | None, after: int | None, price: in
 
 
 def pick_next_purchase(
-    cards: list[StoreCard], shop_cfg: dict[str, Any], balance: dict[str, int | None]
+    cards: list[StoreCard],
+    shop_cfg: dict[str, Any],
+    balance: dict[str, int | None],
+    opsi_cfg: dict[str, Any] | None = None,
 ) -> tuple[StoreCard, str] | None:
     """
     從四個港的所有商品挑下一個要買的：照玩家的優先順序，同類先買貴的（品質高）。
-    紫幣不夠買齊想要的東西時，先用黃幣換特別兌換憑證。
+    黃幣先買能源補給箱（多壓制海域才能解鎖更多研發品），其次才換特別兌換憑證；月底最後一天買箱子來不及用，不買。
     """
     reserve = coin_reserve(cards, shop_cfg)
 
@@ -297,7 +339,7 @@ def pick_next_purchase(
         if card.locked or card.left == 0 or not card.currency:
             continue
         score, item_id = score_opsi_shop_item(card.name, shop_cfg, card.price)
-        if score <= 0:
+        if score <= 0 or (opsi_cfg is not None and is_poor_logger(item_id, card.price, opsi_cfg)):
             continue
         if item_id == "special_token":
             if card.currency == "coin" and affordable(card, item_id) and exchange is None:
@@ -307,6 +349,10 @@ def pick_next_purchase(
 
     tokens = balance.get("token")
     need = sum((c.price or 1) * (c.left or 1) for _, c, _ in wanted if c.currency == "token")
+    if shop_cfg.get("ap_box_first", True) and days_to_reset() > 1:
+        boxes = [c for _, c, i in wanted if i == "ap_box" and c.currency == "coin" and affordable(c, i)]
+        if boxes:
+            return min(boxes, key=lambda c: c.price or 0), "ap_box"
     if exchange is not None and tokens is not None and need > tokens:
         return exchange, "special_token"
     wanted = [w for w in wanted if affordable(w[1], w[2])]
@@ -337,6 +383,20 @@ def find_archive_loggers(boxes: list[Any]) -> list[tuple[int, int]]:
         if price and available:
             found.append((b.cx, b.cy))
     return sorted(found, key=lambda p: (round(p[1] / 60), p[0]))
+
+
+CAMPAIGN_LOGGER_OIL = 5000
+
+
+def find_campaign_logger(boxes: list[Any]) -> tuple[int, int] | None:
+    """「特別兌換」頁上還能換、標價 5000 石油的「戰役訊息記錄儀」（解除整個月的海域移動限制）；換過了就沒有."""
+    for b in boxes:
+        if b.cy < 200 or not text_matches(b.text, ("戰役訊息",)):
+            continue
+        near = [o.text.strip() for o in boxes if abs(o.cx - b.cx) <= 80 and 20 <= o.cy - b.cy <= 80]
+        if str(CAMPAIGN_LOGGER_OIL) in near and any(re.search(r"1\s*/\s*1$", t) for t in near):
+            return b.cx, b.cy
+    return None
 
 
 class OpsiShopTask(BaseTask):
@@ -422,6 +482,71 @@ class OpsiShopTask(BaseTask):
         )
 
     # ------------------------------------------------------------------
+    # 特別兌換：月初用 5000 石油換「戰役訊息記錄儀」並使用
+    # ------------------------------------------------------------------
+    def buy_campaign_logger(self) -> bool:
+        """
+        換到並從儲物艙使用後，整個月的海域都能直接前往，計劃作戰才能一路壓制下去。
+        會花 5000 石油，所以玩家要自己打開設定；品名、標價、鑽石檢查有一項不符就取消。
+        """
+        name = "戰役訊息記錄儀"
+        if not self._opsi._open_from_hud("作戰總覽", Screen.OPSI_OVERVIEW):
+            return False
+        self.device.tap(235, 672, label="開啟特別兌換")
+        self.device.sleep(2.0)
+        _, boxes, _ = self.nav.look()
+        spot = find_campaign_logger(boxes) if is_voucher_shop(boxes) else None
+        if spot is None:
+            logger.info("這個月的%s已經換過，或商店沒有這個商品", name)
+            self._ensure_opsi_hud()
+            return False
+        self.device.tap(spot[0], spot[1] - 74, label=f"選擇{name}")
+        self.device.sleep(1.5)
+        img, boxes, _ = self.nav.look()
+        buy = next((b for b in boxes if b.norm_text == "兑换" and b.cx >= 640 and b.cy >= 460), None)
+        title = any(text_matches(b.text, (name,)) and 240 <= b.cy <= 310 for b in boxes)
+        if buy is None or not title or detect_dialog_gem_danger(img, boxes, self.vision) is not None:
+            logger.warning("兌換視窗的內容不是%s，取消", name)
+            self.nav.cancel_dialog(img, boxes)
+            self._ensure_opsi_hud()
+            return False
+        self.device.tap(buy.cx, buy.cy, label=f"兌換{name}")
+        self.device.sleep(2.0)
+        _, boxes, state = self.nav.look()
+        if state.screen is not Screen.REWARD:
+            logger.warning("沒有換到%s（石油可能不足）", name)
+            self._ensure_opsi_hud()
+            return False
+        logger.info("花 %d 石油換到%s", CAMPAIGN_LOGGER_OIL, name)
+        self.device.tap(*POS["safe_blank"], label="關閉兌換獎勵提示")
+        self.device.sleep(1.0)
+        return self.use_campaign_logger()
+
+    def use_campaign_logger(self) -> bool:
+        """換到的記錄儀要從儲物艙按「使用」才會生效."""
+        name = "戰役訊息記錄儀"
+        if not self._opsi._open_from_hud("儲物艙", Screen.OPSI_CARGO):
+            return False
+        _, boxes, _ = self.nav.look()
+        item = next((b for b in boxes if text_matches(b.text, ("戰役訊息",))), None)
+        if item is None:
+            self._ensure_opsi_hud()
+            return False
+        self.device.tap(item.cx, item.cy - 82, label=f"選取{name}")
+        self.device.sleep(1.5)
+        img, boxes, _ = self.nav.look()
+        use = next((b for b in boxes if b.norm_text == "使用" and b.cy >= 470), None)
+        title = any(text_matches(b.text, (name,)) and 250 <= b.cy <= 300 for b in boxes)
+        if use is None or not title or detect_dialog_gem_danger(img, boxes, self.vision) is not None:
+            self.nav.cancel_dialog(img, boxes)
+            self._ensure_opsi_hud()
+            return False
+        self.device.tap(use.cx, use.cy, label=f"使用{name}")
+        self.device.sleep(2.0)
+        logger.info("已使用%s，這個月的海域都可以直接前往", name)
+        return self._ensure_opsi_hud()
+
+    # ------------------------------------------------------------------
     # 特別兌換：用兌換券換「檔案座標記錄儀」
     # ------------------------------------------------------------------
     def _buy_archive_logger(self) -> bool:
@@ -504,7 +629,9 @@ class OpsiShopTask(BaseTask):
         logger.info("【大世界掃貨】透過區域總覽前往『%s』...", port_name)
         return self._opsi._travel_to_port(port_name, self.config.get("opsi", {}), {"ap_boxes_used": 0})
 
-    def _shop_at_current_port(self, port_name: str, shop_cfg: dict[str, Any], max_purchases: int) -> int:
+    def _shop_at_current_port(
+        self, port_name: str, shop_cfg: dict[str, Any], max_purchases: int, tabs: list[int] | None = None
+    ) -> int:
         if not self._ensure_opsi_hud():
             return 0
         enter = self.nav.find_and_tap(
@@ -517,10 +644,21 @@ class OpsiShopTask(BaseTask):
         if enter is None:
             return 0
         self.device.sleep(1.8)
-        return self.sweep_from_port_menu(port_name, shop_cfg, max_purchases)
+        return self.sweep_from_port_menu(port_name, shop_cfg, max_purchases, tabs)
 
-    def sweep_from_port_menu(self, port_name: str, shop_cfg: dict[str, Any], max_purchases: int | None = None) -> int:
-        """已在港口主選單時：開補給商店、依清單採購，最後回到大世界地圖."""
+    def buy_ap_boxes(self) -> int:
+        """艦隊已在藍港海域時：只買能源補給箱（都在利物浦分頁），買完回到大世界地圖；回傳買了幾種."""
+        shop_cfg = {**self.config.get("opsi_shop", {}), "enabled_items": ["ap_box"], "custom_buy_keywords": []}
+        port = self._detect_current_port_name()
+        if not port:
+            logger.warning("艦隊不在港口，買不到能源補給箱")
+            return 0
+        return self._shop_at_current_port(port, shop_cfg, 16, tabs=[1])
+
+    def sweep_from_port_menu(
+        self, port_name: str, shop_cfg: dict[str, Any], max_purchases: int | None = None, tabs: list[int] | None = None
+    ) -> int:
+        """已在港口主選單時：開補給商店、依清單採購，最後回到大世界地圖（tabs 指定只看哪幾個港的分頁）."""
         if max_purchases is None:
             max_purchases = max(1, int(shop_cfg.get("max_purchases_per_port", 16)))
         shop_btn = self.nav.find_and_tap(
@@ -543,8 +681,10 @@ class OpsiShopTask(BaseTask):
         else:
             # 進入任一藍港的商店後，左側分頁就能切換四大港口（免重複航行）
             all_tabs = bool(shop_cfg.get("visit_all_four_ports", True))
-            bought = self._sweep_store(list(range(len(PORT_STORE_TABS))) if all_tabs else [], shop_cfg, max_purchases)
-            self._all_tabs_done = all_tabs
+            if tabs is None:
+                tabs = list(range(len(PORT_STORE_TABS))) if all_tabs else []
+                self._all_tabs_done = all_tabs
+            bought = self._sweep_store(tabs, shop_cfg, max_purchases)
 
         self._ensure_opsi_hud()
         logger.info("【%s】掃貨結束，共購買 %d 種：%s", port_name, bought, self.describe_purchases() or "無")
@@ -572,7 +712,8 @@ class OpsiShopTask(BaseTask):
             self._scroll_store()
 
     def _scroll_store(self) -> None:
-        self.device.swipe(1150, 590, 1150, 330, 700)
+        # 慢慢拖剛好一排（約 260 像素）；拖快了會滑過頭，中間那排的右邊兩格就一直被按鈕蓋著
+        self.device.swipe(1150, 590, 1150, 420, 900)
         self.device.sleep(1.2)
 
     def _read_store_page(self, tab: int, page: int) -> tuple[list[StoreCard], dict[str, int | None]]:
@@ -583,10 +724,34 @@ class OpsiShopTask(BaseTask):
             card.tab, card.page = tab, page
             if card.price is None and not card.locked:
                 card.price = self._read_number(img, (card.cx - 8, card.cy + 18, card.cx + 68, card.cy + 50))
+            known = self._covered_names.get((tab, card.cx))
+            if known and is_covered(card) and card.name[:4] == known[0][:4]:
+                card.name, card.currency = known
+                card.price = None
         return cards, {
             "token": self._read_number(img, (1050, 154, 1172, 188), boxes),
             "coin": self._read_number(img, (1030, 22, 1131, 52), boxes),
         }
+
+    def _identify_covered(self, tab: int, page: int, seen: list[StoreCard]) -> list[StoreCard]:
+        """最底一排捲不上來：把被按鈕蓋住的商品點開看完整品名（看完就取消），貨幣看圖示或同分頁的同名商品."""
+        for card in seen:
+            if (card.tab, card.page) != (tab, page) or not is_covered(card) or card.left == 0 or card.locked:
+                continue
+            currency = card.currency or next((c.currency for c in seen if c.currency and c.name[:4] == card.name[:4]), "")
+            if not currency:
+                continue
+            self.device.tap(card.cx, card.cy - 66, label=f"看被按鈕蓋住的商品-{card.name}")
+            self.device.sleep(1.1)
+            img, boxes, _ = self.nav.look()
+            if not any(b.norm_text in ("兑换", "购买") and b.cy >= 460 for b in boxes):
+                continue
+            title = next((b.text.strip() for b in boxes if 520 <= b.x1 <= 620 and 105 <= b.cy <= 140), card.name)
+            self.nav.cancel_dialog(img, boxes)
+            self.device.sleep(0.8)
+            if title[:4] == card.name[:4]:
+                self._covered_names[(tab, card.cx)] = (title, currency)
+        return self._read_store_page(tab, page)[0]
 
     def _read_number(
         self, img: np.ndarray, roi: tuple[int, int, int, int], boxes: list[Any] | None = None
@@ -594,7 +759,7 @@ class OpsiShopTask(BaseTask):
         """讀某一小塊的數字：整頁辨識已經讀到純數字就直接用，否則放大重讀."""
         x1, y1, x2, y2 = roi
         for b in boxes or []:
-            if x1 <= b.cx <= x2 and y1 <= b.cy <= y2 and re.fullmatch(r"\d{1,7}", b.text.strip()):
+            if x1 <= b.cx <= x2 and y1 <= b.cy <= y2 and re.fullmatch(r"0|[1-9]\d{0,6}", b.text.strip()):
                 return int(b.text.strip())
         crop = img[y1:y2, x1:x2]
         if crop.size == 0:
@@ -602,7 +767,7 @@ class OpsiShopTask(BaseTask):
         big = cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
         big = cv2.copyMakeBorder(big, 20, 20, 40, 40, cv2.BORDER_REPLICATE)
         for b in self.vision.ocr.scan(big, min_confidence=0.5):
-            if re.fullmatch(r"\d{1,7}", b.text.strip()):
+            if re.fullmatch(r"0|[1-9]\d{0,6}", b.text.strip()):
                 return int(b.text.strip())
         return None
 
@@ -611,16 +776,20 @@ class OpsiShopTask(BaseTask):
         stock: dict[tuple[int, int], list[StoreCard]] = {}
         balance: dict[str, int | None] = {}
         here = (0, 0)
+        self._covered_names = {}
         for tab in tabs or [0]:
             self._goto_store_page(tab, 0, tabs)
-            for page in range(5):
+            for page in range(9):
                 here = (tab, page)
                 cards, balance = self._read_store_page(tab, page)
+                if page and cards and same_store_page(cards, stock[(tab, page - 1)]):  # 內容沒變代表已到底
+                    here = (tab, page - 1)
+                    if any(is_covered(c) for c in cards):
+                        seen = [c for (t, _p), rows in stock.items() if t == tab for c in rows]
+                        stock[here] = self._identify_covered(tab, page - 1, seen)
+                    break
                 stock[here] = cards
-                seen = [(c.name, c.price, c.left) for c in cards]
-                before = [(c.name, c.price, c.left) for c in stock.get((tab, page - 1), [])]
-                # 看到未解鎖的商品就不用再往下；內容沒變代表已到底
-                if not cards or any(c.locked for c in cards) or seen == before:
+                if not cards or any(c.locked for c in cards):  # 看到未解鎖的商品就不用再往下
                     break
                 self._scroll_store()
         logger.info("四港看貨完成：特別兌換憑證 %s、作戰補給憑證 %s", balance.get("token"), balance.get("coin"))
@@ -630,9 +799,10 @@ class OpsiShopTask(BaseTask):
         for _ in range(max_per_tab * 4 + 24):
             pool = [
                 c for page_cards in stock.values() for c in page_cards
-                if bought.get(c.tab, 0) < max_per_tab and (c.tab, c.name, c.price, c.left) not in failed
+                if bought.get(c.tab, 0) < max_per_tab and (c.tab, c.name.rstrip("."), c.price, c.left) not in failed
+                and (not is_covered(c) or c.locked or (c.tab, c.cx) in self._covered_names)  # 沒看清楚的不買
             ]
-            choice = pick_next_purchase(pool, shop_cfg, balance)
+            choice = pick_next_purchase(pool, shop_cfg, balance, self.config.get("opsi", {}))
             if choice is None:
                 logger.info("清單上沒有其他買得起的商品了")
                 break
@@ -654,7 +824,7 @@ class OpsiShopTask(BaseTask):
             if qty > 0:
                 bought[card.tab] = bought.get(card.tab, 0) + 1
             else:
-                failed.add((card.tab, card.name, card.price, card.left))
+                failed.add((card.tab, card.name.rstrip("."), card.price, card.left))
             before_buy = balance.get(card.currency)
             stock[here], balance = self._read_store_page(*here)
             if qty > 0:
@@ -669,7 +839,8 @@ class OpsiShopTask(BaseTask):
         self, card: StoreCard, item_id: str, shop_cfg: dict[str, Any], use_max: bool = True
     ) -> tuple[str, int]:
         """點開商品、確認品名與貨幣安全後按 MAX 一次買到上限（use_max=False 時只買一個）。回傳 (完整品名, 買到的數量)."""
-        self.device.tap(card.cx, max(210, card.cy - 66), label=f"選購-{card.name}")
+        # 平常點圖示；整排捲到最上緣時圖示被遮住，改點品名
+        self.device.tap(card.cx, card.cy - 66 if card.cy >= 281 else card.cy, label=f"選購-{card.name}")
         self.device.sleep(1.1)
         img, boxes, _ = self.nav.look()
         if find_max_button(boxes) is None and not any(b.norm_text in ("兑换", "购买") and b.cy >= 460 for b in boxes):

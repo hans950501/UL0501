@@ -11,9 +11,13 @@
 4. 第一次啟動會在 config\ 建立 config.yaml，你的設定都存在這裡。
 
 【每天自動執行】
-在這個資料夾按住 Shift + 右鍵 →「在這裡開啟 PowerShell」，執行：
+控制台 →「基礎與排程設定」→「每日自動排程」，選好時間和任務後按「套用排程」。設定完可以關掉控制台。
+把程式搬到別的資料夾後，要在新的位置再按一次「套用排程」。
+也可以用指令：在這個資料夾按住 Shift + 右鍵 →「在這裡開啟 PowerShell」，執行：
   powershell -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -Times "00:20,20:00" -Tasks "all"
 排程會用 AzurLaneBotW.exe 在背景執行，不會跳出視窗。
+電腦要開著並已登入 Windows。勾選「電腦睡眠時喚醒來執行」（指令則是最後加上 -Wake），睡眠中的電腦會自動喚醒來執行；關機則無法喚醒，會在下次開機登入後補跑。
+勾選「跑完讓電腦睡眠」（指令是 -SleepAfter），沒有人在用電腦時，跑完會自動睡眠；睡前會提示 60 秒，可以按取消。
 
 【更新版本】
 下載新版 ZIP 解壓縮後，把舊資料夾裡的 config\config.yaml 複製到新資料夾的 config\ 即可。

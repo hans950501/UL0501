@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 import re
 from typing import Iterable
@@ -28,10 +29,15 @@ class Screen(str, Enum):
     DIALOG = "一般彈窗"
     ANNOUNCEMENT = "遊戲公告"
     CHECKIN = "每日簽到彈窗"
+    FILTER = "篩選視窗"
 
     # 全頁式干擾畫面
     STANDBY = "待機畫面"
     LOGIN = "登入畫面"
+    ACCOUNT_LOGIN = "帳號登入視窗"
+    UPDATE_PROMPT = "遊戲更新提示"
+    UPDATING = "遊戲更新中"
+    MAINTENANCE = "維護公告"
     EVENT_HUB = "活動匯總"
     EVENT_LIST = "活動總覽"
 
@@ -92,7 +98,8 @@ DIALOG_SCREENS = frozenset({
 
 # 不屬於任何任務流程、只需要離開的畫面
 INTERRUPT_SCREENS = frozenset({
-    Screen.STANDBY, Screen.LOGIN, Screen.EVENT_HUB, Screen.EVENT_LIST,
+    Screen.STANDBY, Screen.LOGIN, Screen.ACCOUNT_LOGIN, Screen.UPDATE_PROMPT, Screen.UPDATING,
+    Screen.MAINTENANCE, Screen.EVENT_HUB, Screen.EVENT_LIST,
 })
 
 # 可以用左上角返回鍵 (58, 48) 離開的子頁
@@ -204,6 +211,10 @@ def classify_screen(boxes: list[OCRBox]) -> ScreenState:
     """依 OCR 文字框判斷目前最上層的畫面."""
     title = read_title(boxes)
 
+    # 更新提示也有「取消/確定」，要先認出來：當成一般彈窗會被按取消，遊戲就進不去
+    if find_text(boxes, "更新提示", (330, 160, 660, 240)) is not None:
+        return ScreenState(Screen.UPDATE_PROMPT, evidence=("更新提示",))
+
     dialog = _classify_dialog(boxes)
     if dialog is not None:
         return dialog
@@ -258,6 +269,29 @@ def classify_screen(boxes: list[OCRBox]) -> ScreenState:
     return ScreenState(Screen.UNKNOWN, title, tuple(b.text for b in boxes[:4]))
 
 
+def read_update_size_mb(boxes: list[OCRBox]) -> float | None:
+    """讀更新提示裡的下載大小（MB）；讀不到回傳 None."""
+    for b in boxes_in(boxes, (320, 280, 960, 460)):
+        m = re.search(r"(\d+(?:\.\d+)?)\s*([KMG])B", b.text, re.IGNORECASE)
+        if m is not None:
+            return float(m.group(1)) * {"K": 1 / 1024, "M": 1.0, "G": 1024.0}[m.group(2).upper()]
+    return None
+
+
+def read_maintenance_window(boxes: list[OCRBox]) -> tuple[datetime, datetime] | None:
+    """讀維護公告的起訖時間（伺服器時間 UTC+8）；讀不到回傳 None."""
+    body = sorted(boxes_in(boxes, (290, 335, 990, 580)), key=lambda b: (b.cy, b.cx))
+    text = "".join(b.text for b in body)  # 日期和時間可能被拆到上下兩行
+    found = re.findall(r"(\d{4})\.(\d{1,2})\.(\d{1,2})\s*(\d{1,2})[:：](\d{2})", text)
+    if len(found) < 2:
+        return None
+    try:
+        start, end = (datetime(*map(int, parts)) for parts in found[:2])
+    except ValueError:
+        return None
+    return (start, end) if start < end else None
+
+
 def _classify_dialog(boxes: list[OCRBox]) -> ScreenState | None:
     if find_text(boxes, "繼續戰鬥") is not None and find_text(boxes, "退出戰鬥") is not None:
         return ScreenState(Screen.PAUSE, evidence=("繼續戰鬥", "退出戰鬥"))
@@ -280,6 +314,12 @@ def _classify_dialog(boxes: list[OCRBox]) -> ScreenState | None:
         return ScreenState(Screen.DISMANTLE_SELECT, evidence=("請選擇需要拆解的裝備",))
     if find_text(boxes, "將獲得以下材料", (300, 60, 980, 260)) is not None:
         return ScreenState(Screen.MATERIAL_PREVIEW, evidence=("將獲得以下材料",))
+
+    # 船塢等處的篩選視窗蓋滿整頁，左上角的「排序」「稀有度」不是頁名，返回鍵也點不到，只能按取消
+    if ok is not None and cancel is not None and ok.cy >= 600 and count_texts(
+        boxes, ("排序", "索引", "陣營"), (0, 0, 200, 620)
+    ) >= 2:
+        return ScreenState(Screen.FILTER, evidence=("排序/索引/陣營", "取消/確定"))
 
     header = find_text(boxes, ("訊息", "INFORMATION"), (130, 40, 620, 260))
     if header is not None and ok is not None and cancel is not None:
@@ -308,6 +348,22 @@ def _classify_full_page(boxes: list[OCRBox]) -> ScreenState | None:
         return ScreenState(Screen.EVENT_HUB, evidence=("活動匯總標題", "活動簽到"))
     if hub_title is not None and find_text(boxes, "獎勵預覽") is not None:
         return ScreenState(Screen.EVENT_HUB, evidence=("活動匯總標題", "獎勵預覽"))
+
+    # 下載更新時進度列在最下方；「更新完成，正在進入遊戲」也含「進入遊戲」，要在標題畫面之前判斷
+    progress = find_text(boxes, ("正在下載更新", "更新完成", "正在下載資源"), (160, 640, 1120, 712))
+    if progress is not None:
+        return ScreenState(Screen.UPDATING, evidence=(progress.text,))
+
+    # 標題畫面上的小視窗公告；遊戲內的公告頁標題在更上方，不會混淆
+    if (
+        find_text(boxes, "系統公告", (290, 135, 520, 195)) is not None
+        and find_text(boxes, "維護", (290, 335, 990, 580)) is not None
+    ):
+        return ScreenState(Screen.MAINTENANCE, evidence=("系統公告", "維護時間"))
+
+    # 帳號已登出：視窗底下仍讀得到「點擊螢幕…」，必須先判斷，否則會被當成一般標題畫面一直點
+    if count_texts(boxes, ("帳號登入", "密碼登入", "快速登入", "註冊帳號", "遊客登入", "忘記密碼"), (350, 180, 930, 540)) >= 3:
+        return ScreenState(Screen.ACCOUNT_LOGIN, evidence=("帳號登入", "註冊帳號/遊客登入"))
 
     if find_text(boxes, ("點擊螢幕", "進入遊戲", "開始遊戲", "點擊開始")) is not None:
         return ScreenState(Screen.LOGIN, evidence=("點擊進入",))

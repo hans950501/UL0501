@@ -10,6 +10,9 @@
 
 from __future__ import annotations
 
+import csv
+from datetime import date, datetime
+from pathlib import Path
 import re
 import time
 from typing import Any
@@ -18,10 +21,12 @@ import cv2
 import numpy as np
 
 from al_bot.config import DEFAULT_OPSI_MISSION_ORDER, OPSI_MISSION_ITEMS
+from al_bot.config import LOGS_DIR
 from al_bot.game.constants import KW, POS, ROI_REGIONS
 from al_bot.game.navigator import detect_dialog_gem_danger, find_confirm_button, read_story_choices
-from al_bot.game.screen import Screen, classify_screen, find_auto_summary_leave
-from al_bot.game.tasks.base import BaseTask, TaskResult
+from al_bot.game.screen import Screen, classify_screen, find_auto_summary_leave, find_text
+from al_bot.game.tasks.base import BaseTask, TaskResult, seconds_to_daily_reset
+from al_bot.game.tasks.opsi_shop import OpsiShopTask, days_to_reset, wants_ap_boxes
 from al_bot.logger import get_logger
 from al_bot.vision.text_norm import normalize_text, text_matches
 
@@ -37,9 +42,60 @@ WORLD_PORTS: dict[str, tuple[int, int]] = {
 
 # 進入一個海域最多大約要這麼多行動力；低於它才算真的用完
 MIN_USEFUL_AP = 40
+SWEEP_MIN_AP = 80  # 低於這個數就先補箱再開始計劃作戰
+SWEEP_TOP_UP_AP = 160  # 計劃作戰開跑前一次補到這麼多，遊戲才能連續壓制好幾個海域（一般海域一個約 20 點）
+RESET_MARGIN_SEC = 20 * 60  # 半夜 12 點前這麼久先停下來，讓引擎去領任務獎勵再接著打
 OVERRUN_GRACE_SEC = 240  # 總時間到了但艦隊還在打時，最多多等這麼久讓它打完這一片海域
 # 行動力補充視窗中，小/中/大能源補給箱的位置（最左邊那格是石油，刻意不列入）
 AP_BOX_SLOTS_X = (553, 726, 900)
+
+
+# 已壓制海域達到這些數量時，港口商店各解鎖一層商品（碧藍航線 WIKI「港口商店」）；50 個全開
+SHOP_UNLOCK_ZONES = tuple(range(5, 51, 5))
+MONTH_END_DAYS = 5  # 重置前剩這麼多天時，先把月底會消失的座標與要塞打掉
+
+
+def read_suppressed_zones(boxes: list[Any]) -> int | None:
+    """「作戰情報」頁上的「壓制統計」：這個月已經壓制幾個海域."""
+    label = next((b for b in boxes if text_matches(b.text, ("壓制統計",))), None)
+    if label is None:
+        return None
+    near = [b for b in boxes if abs(b.cx - label.cx) <= 70 and 8 <= b.cy - label.cy <= 50]
+    return next((int(b.text.strip()) for b in near if re.fullmatch(r"\d{1,3}", b.text.strip())), None)
+
+
+def describe_unlock(count: int) -> str:
+    target = next((n for n in SHOP_UNLOCK_ZONES if n > count), None)
+    if target is None:
+        return f"已壓制 {count} 個海域，港口商店全部解鎖"
+    return f"已壓制 {count}/{SHOP_UNLOCK_ZONES[-1]} 個海域，再 {target - count} 個解鎖下一層商品"
+
+
+def plan_stages(suppressed: int | None, days_left: int, strategy: str = "auto") -> list[str]:
+    """
+    日常任務之後先做什麼。商店品項跟著「已壓制海域數」解鎖，所以還沒全開時先壓制；
+    全開之後、或快重置時，改成先打月底會消失的座標與要塞，最後才刷安全海域（每點行動力的收益最低）。
+    """
+    unlock_first = strategy == "unlock" or (
+        strategy != "rewards"
+        and (suppressed is None or suppressed < SHOP_UNLOCK_ZONES[-1])
+        and days_left > MONTH_END_DAYS
+    )
+    if unlock_first:
+        return ["suppress", "coordinates", "stronghold", "farm"]
+    return ["coordinates", "stronghold", "suppress", "farm"]
+
+
+def zones_due(day: int, days_left: int) -> int:
+    """今天結束前應該壓制到幾個海域：從月初平均分配，重置前 MONTH_END_DAYS 天要滿 50 個."""
+    total = SHOP_UNLOCK_ZONES[-1]
+    usable = max(1, day + days_left - 1 - MONTH_END_DAYS)
+    return min(total, -(-total * day // usable))
+
+
+def boxes_allowed_today(suppressed: int | None, day: int, days_left: int) -> bool:
+    """平均分配時今天可不可以動用補給箱：進度落後、讀不到進度，或快重置（座標會消失）才用."""
+    return suppressed is None or days_left <= MONTH_END_DAYS or suppressed < zones_due(day, days_left)
 
 
 def is_ap_refill_dialog(boxes: list[Any]) -> bool:
@@ -74,6 +130,51 @@ def is_opsi_auto_running(img: np.ndarray) -> bool:
     if count(520, 556, 0, 12) >= 80:
         return False
     return count(520, 556, 91, 125) >= 300 or count(577, 613, 60, 90) >= 300
+
+
+UNLIMITED_MINUTES = 12 * 60
+
+HISTORY_FILE = LOGS_DIR / "opsi_history.csv"
+HISTORY_COLUMNS = (
+    "開始時間", "分鐘", "壓制前", "壓制後", "行動力前", "行動力後", "用掉補給箱", "黃幣前", "黃幣後", "日常任務", "隱秘", "深淵", "要塞",
+)
+
+
+def read_map_coins(boxes: list[Any]) -> int | None:
+    """大世界地圖右上角的黃幣；讀不準回傳 None."""
+    for b in boxes:
+        m = re.fullmatch(r"(\d{1,7})\s*[+十]?", b.text.strip())
+        if m and 1060 <= b.cx <= 1150 and b.cy <= 55:
+            return int(m.group(1))
+    return None
+
+
+def append_history(row: dict[str, Any], path: Path = HISTORY_FILE) -> None:
+    """每次執行記一列，方便回頭看打一個海域要多久、花多少行動力；寫不進去不影響執行."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        new = not path.exists()
+        with path.open("a", encoding="utf-8-sig" if new else "utf-8", newline="") as f:
+            writer = csv.DictWriter(f, HISTORY_COLUMNS, restval="", extrasaction="ignore")
+            if new:
+                writer.writeheader()
+            writer.writerow({k: "" if v is None else v for k, v in row.items()})
+    except OSError as e:
+        logger.warning("大世界紀錄寫不進 %s：%s", path, e)
+
+# 計劃作戰面板上會讓自律中途停下的選項：標題 -> (要勾的選項, 勾選框的 x)；勾選框在標題下方 35 像素
+PANEL_OPTIONS = {
+    "是否因神秘商人暫停": ("否", 526),
+    "是否因塞壬裝置暫停": ("否", 526),
+    "信標數據點數提示": ("關", 451),
+    "自律時自動提交道具": ("開", 524),
+}
+
+
+def panel_option_checked(image: np.ndarray, x: int, y: int) -> bool:
+    """面板勾選框是否打了綠勾."""
+    hsv = cv2.cvtColor(image[max(0, y - 14):y + 14, max(0, x - 14):x + 14], cv2.COLOR_BGR2HSV)
+    return int(np.count_nonzero(cv2.inRange(hsv, np.array([35, 120, 150]), np.array([75, 255, 255])))) >= 20
 
 
 def nothing_in_view(boxes: list[Any]) -> bool:
@@ -436,6 +537,9 @@ def is_mission_wanted(name: str, cfg: dict[str, Any]) -> bool:
     return not is_manual_mission(name)
 
 
+STAGE_NAMES = {"suppress": "壓制新海域", "coordinates": "隱秘/深淵座標", "stronghold": "塞壬要塞", "farm": "刷安全海域"}
+
+
 class OperationSirenTask(BaseTask):
     """大型作戰自動化狀態機（裝備研發素材最佳化版）."""
 
@@ -447,6 +551,11 @@ class OperationSirenTask(BaseTask):
         self._deadline: float = 0.0
         self._mission_deadline: float = float("inf")
         self._home_fleet: str | None = None  # 深淵接力前原本使用的艦隊，有值代表換過艦隊還沒換回來
+        self._tuned_panels: set[str] = set()
+        self._boxes_empty = False  # 這次執行已經把補給箱用完（不必每輪都再打開視窗確認）
+        self._saving_boxes = False  # 進度已經夠了，把補給箱留到之後（不是真的沒有行動力可補）
+        self._pace = False  # 平均分配到整個月時，用補給箱追上進度就停用
+        self._until_ap_empty = False  # 不限時間與輪數，打到行動力用完
         self._interruptions = 0  # 自律被彈窗或其他頁面打斷、需要重新啟動的次數
         self._was_interrupted = False
         self._ap_exhausted: bool = False
@@ -468,16 +577,22 @@ class OperationSirenTask(BaseTask):
         if not cfg.get("enabled", True):
             return TaskResult(self.display_name, True, "設定已停用，略過大型作戰")
 
-        max_minutes = max(5, int(cfg.get("max_runtime_minutes", 45)))
+        max_minutes = int(cfg.get("max_runtime_minutes", 45))
+        self._until_ap_empty = max_minutes <= 0
+        # 不限時間時仍留 12 小時的保險，避免遇到沒見過的狀況而整天停不下來
+        max_minutes = UNLIMITED_MINUTES if self._until_ap_empty else max(5, max_minutes)
         self._deadline = time.time() + max_minutes * 60
-        # 任務最多用掉六成時間，剩下的留給計劃作戰壓制新海域（解鎖更多商店商品與被鎖的任務）
-        self._mission_deadline = time.time() + max_minutes * 36
+        until_claim = seconds_to_daily_reset() - RESET_MARGIN_SEC
+        pause_at: float | None = None
+        if self._until_ap_empty and until_claim > 600:  # 剩不到 10 分鐘就不中斷了，之前的獎勵引擎已經先領過
+            self._deadline = pause_at = min(self._deadline, time.time() + until_claim)
         self._ap_exhausted = False
         self._stuck_in_zone = False
         self._locked_zones = 0
         self._ap_refill_error = False
 
-        logger.info("開始執行【大型作戰（裝備研發素材優先模式）】，最長執行時間：%d 分鐘", max_minutes)
+        logger.info("開始執行【大型作戰（裝備研發素材優先模式）】，%s",
+                    "打到行動力用完為止" if self._until_ap_empty else f"最長執行時間：{max_minutes} 分鐘")
         if not self._enter_opsi():
             return TaskResult(self.display_name, False, "無法進入大型作戰介面")
 
@@ -492,6 +607,7 @@ class OperationSirenTask(BaseTask):
             "ap_boxes_used": 0,
         }
 
+        began = time.time()
         # 0. 若目前海域正在自律尋敵/計劃作戰中，先接手等待跑完
         self._clear_current_zone_if_active(cfg, stats)
         if not self._finish_special_zone(cfg, stats):
@@ -503,38 +619,49 @@ class OperationSirenTask(BaseTask):
 
         self._recover_fleets(cfg, stats)
 
-        # 1. 儲物艙先使用適性樣本（拉高適性避免高侵蝕翻車）
+        # 1. 看清楚這個月的進度；月初先解除海域移動限制，再使用適性樣本（拉高適性避免高侵蝕翻車）
+        ap_start, coins_start = self._read_resources()
+        suppressed = None if self._time_exceeded() else self._read_suppressed()
+        if suppressed is not None and suppressed < 10:
+            shop = OpsiShopTask(self.nav, self.config)
+            if not self.config.get("opsi_shop", {}).get("auto_buy_campaign_logger", False):
+                logger.info("提醒：月初用 5000 石油換「戰役訊息記錄儀」並使用，計劃作戰才能一路壓制新海域（設定裡可開啟自動兌換）")
+            elif not self._time_exceeded() and not shop.use_campaign_logger():  # 先用掉手上已有的
+                shop.buy_campaign_logger()
         if cfg.get("auto_use_tuning_items", True) and not self._time_exceeded():
             stats["tuning_used"] = self._use_storage_tuning_items()
 
-        # 2. 港口補給商店搶購裝備研發素材 ＋ 情報每日任務接取/領取/前往
+        # 2. 依進度決定日常任務之後先做什麼
+        stages = plan_stages(suppressed, days_to_reset(), str(cfg.get("strategy", "auto")))
+        logger.info("離重置還有 %d 天，日常任務之後的順序：%s", days_to_reset(), " → ".join(STAGE_NAMES[s] for s in stages))
+        # 平均分到整個月：今天的進度夠了就把補給箱留著，只用自然恢復的行動力
+        self._pace = bool(cfg.get("spread_over_month", True)) and cfg.get("auto_use_ap_box", True)
+        if self._pace:
+            cfg = self._pace_boxes(cfg, suppressed)
+        # 任務會吃掉大半時間；還要壓制海域時，至少留一半以上的時間給它
+        share = 0.5 if stages[0] == "suppress" else 0.6
+        self._mission_deadline = time.time() + max(0.0, self._deadline - time.time()) * share
+
+        # 3. 港口補給商店搶購裝備研發素材 ＋ 情報每日任務接取/領取/前往（每天都有，獎勵好又省行動力，一律先做）
         if cfg.get("port_missions", True) and not self._time_exceeded():
             port_acts, daily_done = self._run_port_missions_and_shop(cfg, stats)
             stats["port_actions"] = port_acts
             stats["daily_missions"] = daily_done
 
-        # 3 & 4. 儲物艙海域座標：隱秘海域 / 深淵海域
-        if cfg.get("clear_obscure_zones", True) or cfg.get("clear_abyssal_zones", True):
-            if self._can_go_on():
-                self._clear_coordinate_zones(cfg, stats)
+        # 4. 依進度安排其餘項目；行動力用完時，用黃幣買補給箱再接著打
+        self._run_stages(stages, cfg, stats)
+        if self._ap_exhausted and not self._stuck_in_zone and self._restock_ap(cfg, stats):
+            self._run_stages(stages, cfg, stats)
 
-        # 5. 清理：塞壬要塞（透過情報「前往」與總覽紅漩渦雙路定位）
-        if cfg.get("clear_stronghold", True) and self._can_go_on():
-            stats["stronghold_cleared"] = self._clear_strongholds(cfg, stats)
-
-        # 6. 啟動官方「計劃作戰」或安全海域自律循環，自動連續清圖與貓點打撈裝備研發素材！
-        if (cfg.get("use_strategic_search", True) or cfg.get("farm_safe_zone", True)) and self._can_go_on():
-            stats["strategic_loops"] = self._run_strategic_and_safe_farming(cfg, stats)
-            # 剛壓制了新的海域，先前被「周邊海域未壓制」擋住的任務與座標可能解鎖了，再試一次
-            if stats["strategic_loops"] and self._locked_zones and self._can_go_on():
-                logger.info("回頭檢查先前鎖定的 %d 個海域", self._locked_zones)
-                self._mission_deadline = self._deadline
-                if cfg.get("port_missions", True):
-                    claimed, done = self._run_daily_missions(cfg, stats)
-                    stats["port_actions"] += claimed
-                    stats["daily_missions"] += done
-                self._clear_coordinate_zones(cfg, stats)
-
+        after = self._read_suppressed() if stats["strategic_loops"] and not self._stuck_in_zone else suppressed
+        ap_end, coins_end = self._read_resources()
+        append_history({
+            "開始時間": f"{datetime.fromtimestamp(began):%Y-%m-%d %H:%M}", "分鐘": round((time.time() - began) / 60, 1),
+            "壓制前": suppressed, "壓制後": after, "行動力前": ap_start, "行動力後": ap_end,
+            "用掉補給箱": stats["ap_boxes_used"], "黃幣前": coins_start, "黃幣後": coins_end,
+            "日常任務": stats["daily_missions"], "隱秘": stats["obscure_cleared"], "深淵": stats["abyssal_cleared"],
+            "要塞": stats["stronghold_cleared"],
+        })
         self.nav.return_to_main()
         total_actions = sum(stats.values())
         summary = (
@@ -542,10 +669,17 @@ class OperationSirenTask(BaseTask):
             f"隱秘 {stats['obscure_cleared']}、深淵 {stats['abyssal_cleared']}、"
             f"要塞 {stats['stronghold_cleared']}、計劃/安全刷圖 {stats['strategic_loops']} 輪"
         )
+        if after is not None:
+            summary += f"；{describe_unlock(after)}"
+            if suppressed is not None and after > suppressed:
+                summary += f"（這次多壓制 {after - suppressed} 個）"
         did_work = any(v for k, v in stats.items() if k != "ap_boxes_used")
+        paused = pause_at is not None and self._time_exceeded() and not self._ap_exhausted and not self._stuck_in_zone
+        if paused:
+            summary += "（快換日了，先回去領任務獎勵再接著打）"
         ran_out = self._ap_exhausted and not self._ap_refill_error
         if ran_out:
-            summary += "（行動力已用完）"
+            summary += "（今天的進度已達標，補給箱留著）" if self._saving_boxes else "（行動力已用完）"
         elif not did_work:
             summary = "大型作戰：這次沒有完成任何一項（不是行動力不足），請看日誌"
         if self._stuck_in_zone:
@@ -556,8 +690,89 @@ class OperationSirenTask(BaseTask):
             success=did_work or ran_out,
             summary=summary,
             actions=total_actions,
-            details=stats,
+            details={**stats, "paused_for_reset": paused},
         )
+
+    def _run_stages(self, stages: list[str], cfg: dict[str, Any], stats: dict[str, int]) -> None:
+        for stage in stages:
+            if not self._can_go_on():
+                return
+            if stage == "coordinates" and (cfg.get("clear_obscure_zones", True) or cfg.get("clear_abyssal_zones", True)):
+                self._clear_coordinate_zones(cfg, stats)
+            elif stage == "stronghold" and cfg.get("clear_stronghold", True):
+                stats["stronghold_cleared"] += self._clear_strongholds(cfg, stats)
+            elif stage == "suppress" and cfg.get("use_strategic_search", True):
+                rounds = 0
+                if self._ap_for_sweep(cfg, stats):
+                    rounds = self._run_strategic_rounds(cfg, stats, ["普通海域"])
+                stats["strategic_loops"] += rounds
+                self._retry_locked_zones(rounds, cfg, stats)
+            elif stage == "farm" and (cfg.get("use_strategic_search", True) or cfg.get("farm_safe_zone", True)):
+                stats["strategic_loops"] += self._run_strategic_and_safe_farming(cfg, stats)
+
+    def _retry_locked_zones(self, rounds: int, cfg: dict[str, Any], stats: dict[str, int]) -> None:
+        """剛壓制了新的海域，先前被「周邊海域未壓制」擋住的任務與座標可能解鎖了，再試一次."""
+        if not rounds or not self._locked_zones or not self._can_go_on():
+            return
+        logger.info("回頭檢查先前鎖定的 %d 個海域", self._locked_zones)
+        self._locked_zones = 0
+        self._mission_deadline = self._deadline
+        if cfg.get("port_missions", True):
+            claimed, done = self._run_daily_missions(cfg, stats)
+            stats["port_actions"] += claimed
+            stats["daily_missions"] += done
+        if self._can_go_on():
+            self._clear_coordinate_zones(cfg, stats)
+
+    def _read_resources(self) -> tuple[int | None, int | None]:
+        """地圖上的行動力與黃幣，只用來記錄."""
+        if not self._ensure_opsi_hud():
+            return None, None
+        img, boxes, _ = self.nav.look()
+        return self._read_ap(img), read_map_coins(boxes)
+
+    def _pace_boxes(self, cfg: dict[str, Any], suppressed: int | None) -> dict[str, Any]:
+        """依月進度決定今天能不能用補給箱，回傳這次要用的設定（不改玩家的設定檔）."""
+        day, left = date.today().day, days_to_reset()
+        allowed = boxes_allowed_today(suppressed, day, left)
+        if suppressed is not None:
+            logger.info(
+                "每月平均進度：今天應壓制到 %d 個，目前 %d 個，補給箱%s",
+                zones_due(day, left), suppressed, "可以使用" if allowed else "留著，只用自然恢復的行動力",
+            )
+        self._saving_boxes = not allowed
+        return {**cfg, "auto_use_ap_box": allowed}
+
+    def _read_suppressed(self) -> int | None:
+        """打開「情報」看壓制統計；讀不到時回傳 None，照還沒全開處理."""
+        if not self._open_from_hud("情報", Screen.OPSI_INFO):
+            return None
+        _, boxes, _ = self.nav.look()
+        count = read_suppressed_zones(boxes)
+        self._ensure_opsi_hud()
+        logger.info("大世界進度：%s", describe_unlock(count) if count is not None else "讀不到壓制統計")
+        return count
+
+    def _restock_ap(self, cfg: dict[str, Any], stats: dict[str, int]) -> bool:
+        """
+        行動力和補給箱都用完時，到港口用黃幣買能源補給箱（50 黃幣 = 1 點行動力），買到就能繼續壓制。
+        只在玩家同意自動用箱、掃貨清單有勾補給箱、而且時間還夠時才去；一次執行最多補一次貨。
+        """
+        shop_cfg = self.config.get("opsi_shop", {})
+        if self._saving_boxes or self._ap_refill_error or not cfg.get("auto_use_ap_box", True) or int(cfg.get("ap_box_min_reserve", 0)) > 0:
+            return False
+        if not wants_ap_boxes(shop_cfg) or self._deadline - time.time() < 600:
+            return False
+        logger.info("行動力用完了，到港口用黃幣買能源補給箱")
+        self._ap_exhausted = False  # 前往港口不花行動力
+        if not self._travel_to_port("利物浦", cfg, stats) and not self._travel_to_port("紐約", cfg, stats):
+            self._ap_exhausted = True
+            return False
+        bought = OpsiShopTask(self.nav, self.config).buy_ap_boxes()
+        self._boxes_empty = not bought
+        stats["port_actions"] += bought
+        self._ap_exhausted = not bought or not self._ensure_ap(MIN_USEFUL_AP, cfg, stats)
+        return not self._ap_exhausted
 
     # ------------------------------------------------------------------
     # 進入大世界與安全回退至大世界 HUD
@@ -741,9 +956,10 @@ class OperationSirenTask(BaseTask):
                     return int(b.text.strip())
         return None
 
-    def _use_ap_box_in_dialog(self, cfg: dict[str, Any] | None = None) -> bool:
+    def _use_ap_box_in_dialog(self, cfg: dict[str, Any] | None = None, target: int = 0) -> int:
         """
-        在行動力補充視窗使用一個能源補給箱，並用行動力數字變多來確認真的補到。
+        在行動力補充視窗使用能源補給箱（一箱；有 target 時在同一個視窗連續用到夠為止），回傳用掉的箱數。
+        每用一箱都以行動力數字變多來確認真的補到。
         視窗第一格是石油：只有說明文字寫明「使用能源補給箱」時才按使用，絕不燒石油。
         """
         reserve = max(0, int((cfg or {}).get("ap_box_min_reserve", 0)))
@@ -751,15 +967,17 @@ class OperationSirenTask(BaseTask):
         if not is_ap_refill_dialog(boxes):
             logger.warning("沒有出現行動力補充視窗，不進行補充")
             self._ap_refill_error = True
-            return False
+            return 0
         before = read_ap_in_dialog(boxes)
         if before is None:
             logger.warning("補充視窗讀不到目前行動力，不使用補給箱")
             self._ap_refill_error = True
             self.nav.cancel_dialog(img, boxes)
-            return False
-        used = False
-        for x in AP_BOX_SLOTS_X:
+            return 0
+        used = 0
+        for x in [x for x in AP_BOX_SLOTS_X for _ in range(10)]:
+            if used and before >= target:
+                break
             count = self._read_ap_box_count(img, x, boxes)
             if count is None or count <= reserve:
                 continue
@@ -784,12 +1002,15 @@ class OperationSirenTask(BaseTask):
             after = read_ap_in_dialog(boxes) if is_ap_refill_dialog(boxes) else self._read_ap(img)
             if after is not None and after > before:
                 logger.info("已使用能源補給箱：行動力 %d → %d（原有 %d 箱）", before, after, count)
-                used = True
+                used += 1
+                before = after
+                if is_ap_refill_dialog(boxes):
+                    continue
             else:
                 logger.warning("按了使用能源補給箱，但行動力沒有增加（%s → %s）", before, after)
-                self._ap_refill_error = True
+                self._ap_refill_error = not used
             break
-        else:
+        if not used and not self._ap_refill_error:
             logger.info("沒有可用的能源補給箱（保留 %d 箱）", reserve)
         img, boxes, _ = self.nav.look()
         if is_ap_refill_dialog(boxes):
@@ -811,8 +1032,18 @@ class OperationSirenTask(BaseTask):
                 return int(m.group(1))
         return None
 
-    def _ensure_ap(self, min_needed: int, cfg: dict[str, Any], stats: dict[str, int]) -> bool:
-        """確認行動力達到需求；不夠就逐箱補到夠為止."""
+    def _ap_for_sweep(self, cfg: dict[str, Any], stats: dict[str, int]) -> bool:
+        """計劃作戰前一次補夠，讓遊戲連續打好幾個海域；沒有箱子可用時，夠打一個海域就照打."""
+        if cfg.get("auto_use_ap_box", True) and not self._boxes_empty:
+            if self._ensure_ap(SWEEP_MIN_AP, cfg, stats, SWEEP_TOP_UP_AP):
+                return True
+            if self._ap_exhausted:
+                return False
+            self._boxes_empty = True
+        return self._ensure_ap(MIN_USEFUL_AP, cfg, stats)
+
+    def _ensure_ap(self, min_needed: int, cfg: dict[str, Any], stats: dict[str, int], top_up: int = 0) -> bool:
+        """確認行動力達到需求；不夠就用補給箱補到夠為止（top_up：既然要補，就順便補到這麼多）."""
         for _ in range(12):
             if not self._ensure_opsi_hud():
                 logger.warning("無法回到大世界地圖，讀不到行動力")
@@ -840,10 +1071,11 @@ class OperationSirenTask(BaseTask):
                 self._ap_exhausted = ap_val < MIN_USEFUL_AP  # 不夠打要塞，不代表不能壓制海域
                 return False
             logger.info("行動力不足（%d < %d），使用能源補給箱", ap_val, min_needed)
-            if not self._use_ap_box_in_dialog(cfg):
+            used = self._use_ap_box_in_dialog(cfg, max(min_needed, top_up))
+            if not used:
                 self._ap_exhausted = ap_val < MIN_USEFUL_AP
                 return False
-            stats["ap_boxes_used"] += 1
+            stats["ap_boxes_used"] += used
         return False
 
     def _clear_current_zone_if_active(self, cfg: dict[str, Any], stats: dict[str, int]) -> None:
@@ -929,8 +1161,6 @@ class OperationSirenTask(BaseTask):
                 self.device.sleep(1.2)
 
             # 港口補給商店：與「大世界裝備研發掃貨」共用同一套清單與購買確認
-            from al_bot.game.tasks.opsi_shop import OpsiShopTask
-
             shop_cfg = self.config.get("opsi_shop", {})
             if shop_cfg.get("enabled", True):
                 port_actions += OpsiShopTask(self.nav, self.config).sweep_from_port_menu("目前港口", shop_cfg)
@@ -1600,7 +1830,7 @@ class OperationSirenTask(BaseTask):
     # ------------------------------------------------------------------
     def _run_strategic_and_safe_farming(self, cfg: dict[str, Any], stats: dict[str, int]) -> int:
         """官方「計劃作戰」連續清圖；無法啟動時才在目前海域跑一次自律尋敵。回傳實際完成的輪數."""
-        if not self._ensure_ap(MIN_USEFUL_AP, cfg, stats):
+        if not self._ap_for_sweep(cfg, stats):
             return 0
         if cfg.get("use_strategic_search", True):
             rounds = self._run_strategic_rounds(cfg, stats)
@@ -1614,27 +1844,38 @@ class OperationSirenTask(BaseTask):
             return 0
         return int(self._run_auto_search_until_clear(zone_label="目前海域", cfg=cfg, stats=stats, timeout_sec=360))
 
-    def _run_strategic_rounds(self, cfg: dict[str, Any], stats: dict[str, int]) -> int:
+    def _run_strategic_rounds(
+        self, cfg: dict[str, Any], stats: dict[str, int], modes: list[str] | None = None
+    ) -> int:
         """
         反覆啟動計劃作戰直到時間、行動力或輪數用完。遊戲每清完一段或遇到特殊裝置就會停下來，
         所以停了要再啟動；沒有開始時先往雷達上的目標靠近，仍不行才結束。
         """
-        max_rounds = max(1, int(cfg.get("safe_zone_max_loops", 10)))
+        max_rounds = max(1, int(cfg.get("safe_zone_max_loops", 10))) - stats.get("strategic_loops", 0)
+        if self._until_ap_empty:
+            max_rounds = 10_000
+        quick = 0  # 連續幾輪一開始就結束（沒有真的在打）
         # 先壓制普通海域（解鎖商店商品）；沒有海域可壓制時，才用剩下的行動力刷安全海域拿素材
-        modes = ["普通海域"] + (["安全海域"] if cfg.get("farm_safe_zone", True) else [])
+        modes = list(modes or ["普通海域"] + (["安全海域"] if cfg.get("farm_safe_zone", True) else []))
         rounds = moves = 0
         if not self._leave_special_zone_if_needed():
             logger.warning("艦隊還在特殊海域裡，無法進行計劃作戰")
             return 0
         first_ap = self._read_ap(self.nav.capture()) if self._ensure_opsi_hud() else None
         while rounds < max_rounds and not self._time_exceeded() and not self._ap_exhausted:
-            if not self._ensure_ap(MIN_USEFUL_AP, cfg, stats) or not self._start_strategic_search(modes[0]):
+            if not self._ap_for_sweep(cfg, stats) or not self._start_strategic_search(modes[0]):
                 break
-            remaining = int(self._deadline - time.time())
+            remaining, began = int(self._deadline - time.time()), time.time()
             if self._wait_auto_search_complete(timeout_sec=min(1800, max(60, remaining)), cfg=cfg, stats=stats):
                 rounds += 1
                 moves = 0
                 logger.info("計劃作戰第 %d 輪完成", rounds)
+                quick = quick + 1 if time.time() - began < 30 else 0
+                if quick >= 5:
+                    logger.warning("計劃作戰連續 %d 輪一開始就結束，沒有可打的目標，停止", quick)
+                    break
+                if self._pace and cfg.get("auto_use_ap_box", True):
+                    cfg = self._pace_boxes(cfg, self._read_suppressed())
                 continue
             if self._ap_exhausted or self._time_exceeded():
                 break
@@ -1716,11 +1957,42 @@ class OperationSirenTask(BaseTask):
             return False
         self.device.tap(tab.cx, tab.cy, label=f"計劃作戰-{mode}")
         self.device.sleep(0.8)
+        if self.config.get("opsi", {}).get("tune_panel", True) and mode not in self._tuned_panels:
+            self._tuned_panels.add(mode)  # 遊戲會記住選擇，每次執行每個分頁調一次就好
+            self._tune_panel()
         if self.nav.confirm_dialogs("計劃作戰") != "confirmed":
             logger.warning("計劃作戰面板無法確定")
             return False
         logger.info("已啟動計劃作戰（%s），等待艦隊開始行動", mode)
         return True
+
+    def _tune_panel(self) -> None:
+        """把會讓計劃作戰中途停下的選項調好；調不了就照原本的設定跑."""
+        todo = dict(PANEL_OPTIONS)
+        for page in range(4):
+            img, boxes, _ = self.nav.look()
+            for title, (option, x) in list(todo.items()):
+                hit = find_text(boxes, title, (380, 275, 700, 425))
+                if hit is None:
+                    continue
+                y = int(hit.cy) + 35
+                for _ in range(2):
+                    if panel_option_checked(img, x, y):
+                        todo.pop(title)
+                        break
+                    logger.info("計劃作戰面板：%s → %s", title, option)
+                    self.device.tap(x, y, label=f"{title}-{option}", jitter=2)
+                    self.device.sleep(0.7)
+                    img = self.nav.capture()
+                else:
+                    if panel_option_checked(img, x, y):
+                        todo.pop(title)
+            if not todo or page == 3:
+                break
+            self.device.swipe(600, 440, 600, 340, duration_ms=500)
+            self.device.sleep(0.9)
+        if todo:
+            logger.warning("計劃作戰面板有選項沒調成：%s", "、".join(todo))
 
     # ------------------------------------------------------------------
     # 共用：進圖確認、自律尋敵監控、艦隊休整與離開海域

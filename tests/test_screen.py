@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
 import sys
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 import uuid
 
 import cv2
@@ -13,8 +16,14 @@ import numpy as np
 
 from al_bot.engine.instance_lock import InstanceBusyError, InstanceLock
 from al_bot.game.constants import POS
-from al_bot.game.navigator import GameNavigator
-from al_bot.game.screen import Screen, classify_screen
+from al_bot.game.navigator import (
+    AccountLoginRequiredError,
+    GameMaintenanceError,
+    GameNavigator,
+    GameUpdateRequiredError,
+    NavigationError,
+)
+from al_bot.game.screen import Screen, ScreenState, classify_screen, read_maintenance_window, read_update_size_mb
 from al_bot.vision.matcher import ScreenVision
 from al_bot.vision.ocr import OCRBox
 from al_bot.vision.text_norm import normalize_text
@@ -42,6 +51,26 @@ DRAWER = (
 RETIRE_SELECT = "船塢@147,25|船塢容量: 304/310@484,27|泛用型布里@160,249|已選中:3@211,673|鍵退役@741,669|取消@940,669|確定@1155,668"
 RETIRE_CONFIRM = "訊息@220,68|INFORMATION@325,76|哥倫比亞@276,300|可獲得:@212,650|X38@306,650|取消@805,645|確定@1015,644"
 LEAVE_OPSI = "訊息@382,215|INFORMATION@487,224|需要暫時離開大型作戰嗎？@620,358|取消@481,514|確定@772,514"
+
+TITLE = "點擊螢幕開始遊戲@1171,529|VER 8.6.22@53,546|PRESS TO START@1171,547|伺服器@487,573|點擊更換@757,578"
+ACCOUNT_LOGIN = (
+    "帳號登入@684,216|密碼登入@496,252|快速登入@783,251|+886@404,302|手機號@472,302|密碼@404,358|登入@640,414|"
+    "註冊帳號@640,471|遊客登入>@496,515|忘記密碼>@784,515|點擊螢幕執行權限認證@1171,529|點擊更換@757,578"
+)
+
+UPDATE_PROMPT = (
+    "更新提示@391,198|INFORM@486,208|您目前處於Wi-Fi下載環境下@639,330|"
+    "本次更新需要下載735.1MB的檔案，是否繼續更新？@637,355|取消@494,502|確定@787,502|"
+    "正在下載資源配置檔案:splitpack/group_default_res@639,678"
+)
+UPDATING = "Vittorio Veneto@472,423|正在下載更新:進度{}MB/735.1MB總共768個已完成213個 失敗0個速度10.15MB/S@640,677"
+UPDATED = "Vittorio Veneto@472,423|更新完成，正在進入遊戲@635,678"
+
+MAINTENANCE = (
+    "系統公告@368,164|ANNOUNCEMENT@507,176|ANNOUNCEMENT@848,310|港區建設準備中·@614,357|"
+    "港區正在進行改造建設，預計維護時間：{0:%Y.%m.%d}@557,408|"
+    "{0:%H:%M}～{1:%Y.%m.%d%H:%M}。請各位指揮官耐心等待，戰鬥即將開啟……@639,438"
+)
 
 
 def parse(spec: str) -> list[OCRBox]:
@@ -100,6 +129,11 @@ class ClassifyScreenTests(unittest.TestCase):
             RETIRE_SELECT: Screen.RETIRE_SELECT,
             RETIRE_CONFIRM: Screen.RETIRE_CONFIRM,
             LEAVE_OPSI: Screen.DIALOG,
+            TITLE: Screen.LOGIN,
+            ACCOUNT_LOGIN: Screen.ACCOUNT_LOGIN,
+            UPDATE_PROMPT: Screen.UPDATE_PROMPT,
+            UPDATING.format("36.8"): Screen.UPDATING,
+            UPDATED: Screen.UPDATING,  # 含「進入遊戲」，不可當成標題畫面
             "委託@148,27|DELEGATION@219,34|可派出艦隊@947,28|0/4@1067,28": Screen.COMMISSION,
             "軍部科研室@185,26|定向研發@605,100": Screen.RESEARCH,
             "活動總覽@170,28|每月簽到@120,300": Screen.EVENT_LIST,
@@ -125,6 +159,62 @@ class RecoveryTests(unittest.TestCase):
 
     def test_standby_is_woken_once(self) -> None:
         nav, dev = make_nav(STANDBY, MAIN)
+        nav.ensure_game_ready(auto_start=False, timeout_sec=5)
+        self.assertEqual(dev.taps, [POS["center"]])
+
+    def test_account_login_stops_without_touching_the_dialog(self) -> None:
+        """帳號被登出時要停下來；點遊客登入或註冊會換成別的帳號."""
+        nav, dev = make_nav(ACCOUNT_LOGIN)
+        with self.assertRaisesRegex(AccountLoginRequiredError, "手動登入"):
+            nav.ensure_game_ready(auto_start=False, timeout_sec=5)
+        with self.assertRaises(AccountLoginRequiredError):
+            nav.return_to_main(max_steps=3)
+        self.assertEqual(dev.taps, [])
+
+    def test_update_is_confirmed_once_then_only_waited_for(self) -> None:
+        self.assertEqual(read_update_size_mb(parse(UPDATE_PROMPT)), 735.1)
+        nav, dev = make_nav(UPDATE_PROMPT, UPDATING.format("36.8"), UPDATING.format("309.7"), UPDATED, MAIN)
+        nav.ensure_game_ready(auto_start=False, timeout_sec=5)
+        self.assertEqual(dev.taps, [(787, 502)])
+
+    def test_update_over_limit_or_unreadable_is_left_to_the_player(self) -> None:
+        for spec, limit in ((UPDATE_PROMPT, 500), (UPDATE_PROMPT, 0), (UPDATE_PROMPT.replace("735.1MB", ""), 2000)):
+            with self.subTest(limit=limit):
+                nav, dev = make_nav(spec)
+                nav.max_update_mb = limit
+                with self.assertRaises(GameUpdateRequiredError):
+                    nav.ensure_game_ready(auto_start=False, timeout_sec=5)
+                self.assertEqual(dev.taps, [])
+
+    def test_stuck_title_restarts_game_only_once(self) -> None:
+        nav, dev = make_nav(TITLE)
+        restarts: list[str] = []
+        dev.start_app = lambda pkg: pkg  # type: ignore[attr-defined]
+        dev.restart_app = restarts.append  # type: ignore[attr-defined]
+        with self.assertRaisesRegex(NavigationError, "標題畫面"):
+            nav.ensure_game_ready(auto_start=True, timeout_sec=1)
+        self.assertEqual(len(restarts), 1)
+
+    def test_maintenance_stops_only_while_it_is_running(self) -> None:
+        start, end = datetime(2026, 12, 24, 14, 0), datetime(2026, 12, 24, 18, 0)
+        boxes = parse(MAINTENANCE.format(start, end))
+        self.assertIs(classify_screen(boxes).screen, Screen.MAINTENANCE)
+        self.assertEqual(read_maintenance_window(boxes), (start, end))
+
+        now = datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
+        hour = timedelta(hours=1)
+        nav, dev = make_nav(MAINTENANCE.format(now - hour, now + hour))
+        with self.assertRaisesRegex(GameMaintenanceError, "正在維護"):
+            nav.ensure_game_ready(auto_start=False, timeout_sec=5)
+        self.assertEqual(dev.taps, [])
+
+        for begin in (now - 5 * hour, now + 5 * hour):  # 已結束、還沒開始
+            nav, dev = make_nav(MAINTENANCE.format(begin, begin + hour), MAIN)
+            nav.ensure_game_ready(auto_start=False, timeout_sec=5)
+            self.assertEqual(dev.taps, [(957, 163)])
+
+    def test_normal_title_is_still_tapped(self) -> None:
+        nav, dev = make_nav(TITLE, MAIN)
         nav.ensure_game_ready(auto_start=False, timeout_sec=5)
         self.assertEqual(dev.taps, [POS["center"]])
 
@@ -813,7 +903,6 @@ class LiveLayoutTests(unittest.TestCase):
 
     def test_wiped_fleet_is_replaced_by_the_next_one(self) -> None:
         """實機：第一艦隊全滅後還跟旗艦黏在一起，原本就停在那裡不動了."""
-        from al_bot.game.screen import ScreenState
         from al_bot.game.tasks.opsi import OperationSirenTask, find_retreat_button, is_fleet_wiped
 
         self.assertEqual(find_retreat_button(parse("行動中脫離@680,360"))[1], 360)
@@ -944,6 +1033,80 @@ class LiveLayoutTests(unittest.TestCase):
         self.assertEqual(pick_step_toward(img, (-4, 1)), (331, 360))
         self.assertIsNone(pick_step_toward(img, (0, -5)))
 
+    def test_dorm_rest_report_is_confirmed_before_anything_else(self) -> None:
+        """進後宅先跳經驗結算（實機文字）：要按右下的「確定」，不能一直點返回."""
+        report = parse(
+            "LEVEL121@397,139|EXP+17950@626,106|指揮官不在的 06:38:18 裡得到了充分的休息！@1000,474|"
+            "一共消滅了14337的食物，獲得了17950的經驗~@1007,504|確定@1107,625"
+        )
+        nav, taps = GameNavigator.__new__(GameNavigator), []
+        nav.device = SimpleNamespace(tap=lambda x, y, **_k: taps.append((x, y)), sleep=lambda _s: None)
+        nav.vision = ScreenVision.__new__(ScreenVision)
+        with mock.patch("al_bot.game.navigator.detect_dialog_gem_danger", lambda *_a: None), mock.patch(
+            "al_bot.game.navigator.is_probability_info_popup", lambda *_a: False
+        ):
+            self.assertTrue(nav.handle_common_popups(GRAY, report))
+        self.assertEqual(taps, [(1107, 625)])
+        from al_bot.game.navigator import find_dorm_report_confirm
+
+        self.assertIsNone(find_dorm_report_confirm(parse("是否購買食物@640,300|確定@1107,625")))
+
+    def test_commission_list_is_read_once_and_not_scrolled_for_nothing(self) -> None:
+        """限時與每日各看一次就記住；清單在最上面時不往上滑，派出去的不重看."""
+        from al_bot.game.tasks.daily_routine import CommissionChoice, DailyRoutineTask
+
+        def card(title, urgent, page, score):
+            return CommissionChoice(title, title, urgent, page, 500, 300, score, False)
+
+        pages = {
+            (True, 0): [card("限時", True, 0, 50)], (True, 1): [],
+            (False, 0): [card("高階", False, 0, 90)], (False, 1): [card("石油", False, 1, 70)], (False, 2): [],
+        }
+        for broken in (None, "高階"):
+            task, log, sent, at = DailyRoutineTask.__new__(DailyRoutineTask), [], [], [None, 0]
+            free = [3]
+
+            def swipe(_x1, y1, _x2, y2, l=log, a=at, **_k):
+                l.append("up" if y2 > y1 else "down")
+                a[1] = max(0, a[1] - 1) if y2 > y1 else a[1] + 1
+
+            def tap(_x, _y, label="", l=log, a=at, **_k):
+                l.append(label)
+                if "頁籤" in label:
+                    a[0] = "緊急" in label
+
+            def scan(_rules, urgent, page, l=log, a=at, p=pages):
+                self.assertEqual((urgent, page), tuple(a))
+                l.append(("scan", urgent, page))
+                found = p.get((urgent, page), [])
+                return found, {c.key for c in found}
+
+            def dispatch(choice, _rules, _free, s=sent, f=free, b=broken):
+                s.append(choice.title)
+                f[0] -= choice.title != b
+                return choice.title != b
+
+            def reopen(t=task, a=at):
+                a[:] = [None, 0]  # 重新進頁面，清單回到最上面
+                t._commission_tab, t._commission_scrolled = None, 0
+                return True
+
+            task.device = SimpleNamespace(swipe=swipe, tap=tap, sleep=lambda _s: None)
+            task.nav = SimpleNamespace(look=lambda: (None, parse("每日@55,160|緊急@55,260"), None))
+            task._open_commission_page, task._claim_finished_commissions = reopen, lambda: None
+            task._read_free_fleets = lambda f=free: f[0]
+            task._scan_commission_cards, task._dispatch_commission = scan, dispatch
+            result = task._run_commission({})
+            self.assertEqual(sent[:3], ["高階", "石油", "限時"])  # 照分數，不必每派一個就重看
+            first_send = log.index(("scan", False, 0))
+            self.assertNotIn("up", log[:log.index(("scan", True, 0))])
+            self.assertLess(log.index(("scan", True, 0)), first_send)
+            if broken is None:
+                self.assertEqual(log.count(("scan", True, 0)), 1)
+                self.assertIn("全數出動", result)
+            else:  # 有一個派不出去：看完剩下的就停，不會無限重試
+                self.assertEqual(sent.count("高階"), 1)
+
     def test_finished_commissions_are_settled_and_counted(self) -> None:
         from al_bot.game.tasks.daily_routine import DailyRoutineTask
 
@@ -1006,6 +1169,165 @@ class LiveLayoutTests(unittest.TestCase):
             self.assertEqual(task._select_and_start_best({}, allow_refresh=True, queue_full=full), expected)
             self.assertEqual(taps, [] if full else [1133])
 
+    def test_same_research_card_is_recognised_after_the_cards_rotate(self) -> None:
+        from al_bot.game.tasks.research import research_card_key
+
+        self.assertEqual(research_card_key("研究委託 PICK UP T-018-MI 小型項目"), research_card_key("PICK UP 研究委託 T-018-MI"))
+        self.assertNotEqual(research_card_key("Q-068-MI"), research_card_key("Q-063-MI"))
+
+    def test_blocked_research_is_only_stopped_when_nothing_was_paid(self) -> None:
+        from types import SimpleNamespace
+
+        from al_bot.game.tasks.research import ResearchTask, research_costs
+
+        DARK = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.assertIs(ResearchTask(SimpleNamespace(device=None, vision=None), {})._stop_blocked_project(GRAY, parse("(0/5)@960,538|停止研發@407,582")), False)  # type: ignore[arg-type]
+        blocked = "研發消耗@846,372|{cost}研發完成條件@863,497|通關第8章及後續任意主線關卡5次({n}/5)@960,538|停止研發@407,582|加入隊列@597,581"
+        dialog = "訊息@388,196|確定終止研發嗎？將不返還材料@639,344|取消@490,506|確定@790,507"
+        self.assertEqual(research_costs(parse("21396/6000@955,466|85/30@860,466|(0/5)@960,538")), [(21396, 6000), (85, 30)])
+        for cost, n, shown, stopped in (
+            ("", 0, dialog, True), ("", 2, dialog, False), ("21396/6000@955,466|", 0, dialog, False),
+            ("", 0, "訊息@388,196|確定要購買嗎@639,344|取消@490,506|確定@790,507", False),
+        ):
+            taps: list[str] = []
+            looks = [parse(shown), parse("軍部科研室@200,30")]
+            nav = SimpleNamespace(
+                device=SimpleNamespace(tap=lambda *_a, label="", **_k: taps.append(label), sleep=lambda _s: None),
+                vision=None,
+                look=lambda: (GRAY, looks[0], classify_screen(looks[0])) if len(looks) == 1 else (GRAY, (b := looks.pop(0)), classify_screen(b)),
+                cancel_dialog=lambda *_a: taps.append("cancel"),
+                confirm_dialogs=lambda what: taps.append(what) or "confirmed",
+            )
+            task = ResearchTask(nav, {"research": {}})  # type: ignore[arg-type]
+            self.assertIs(task._stop_blocked_project(DARK, parse(blocked.format(cost=cost, n=n))), stopped, (cost, n))
+            self.assertEqual("終止研發" in taps, stopped)
+
+    def test_research_with_unmet_condition_is_not_queued_or_picked(self) -> None:
+        """實機 B-268：要先通關 5 次，「加入隊列」是灰的；不能一直按，也不能再選這種占住研究室."""
+        from al_bot.game.tasks.research import ResearchCandidate, ResearchTask, unmet_condition
+
+        detail = "研發消耗@846,372|研發完成條件@863,497|通關第8章及後續任意主線關卡5次(0/5)@960,538|{}@407,582"
+        waiting = parse(detail.format("停止研發") + "|加入隊列@597,581")
+        self.assertIn("(0/5)", unmet_condition(waiting) or "")
+        self.assertIsNone(unmet_condition(parse("研發消耗@846,372|研發完成條件@863,497|通關關卡5次(5/5)@960,538")))
+        self.assertIsNone(unmet_condition(parse("120/3@955,466|停止研發@407,582")))
+
+        def make(pages):
+            task, taps = ResearchTask.__new__(ResearchTask), []
+            state = SimpleNamespace(screen=Screen.RESEARCH)
+            task.nav = SimpleNamespace(look=lambda: (None, pages.pop(0) if len(pages) > 1 else pages[0], state))
+            task.device = SimpleNamespace(tap=lambda *_a, label="", **_k: taps.append(label), sleep=lambda _s: None)
+            task._failed_cards, task._refresh_tried, task._blocked_by = set(), True, None
+            return task, taps
+
+        lab = parse("查看詳情@213,526|等待進行@682,577")
+        task, taps = make([lab, waiting, lab])
+        self.assertEqual(task._select_and_start_best({}, allow_refresh=False), ("", False))
+        self.assertIn("(0/5)", task._blocked_by)
+        self.assertEqual(taps, ["開啟研究室裡的科研"])
+
+        idle = parse("查看詳情@213,526")
+        task, taps = make([idle, parse(detail.format("確認研發")), idle])
+        task._scan_candidates = lambda: [ResearchCandidate(0, "數據收集 B-268-MI", "purple", 164, 300)]
+        self.assertEqual(task._select_and_start_best({}, allow_refresh=False), ("", False))
+        self.assertNotIn("確認研發", taps)
+
+    def test_weekly_missions_and_guild_supply_are_claimed(self) -> None:
+        """實機：「全部」分頁不含每週任務；大艦隊補給按鈕寫的是「領取獎勵」，領過寫「已領取」."""
+        from al_bot.game.tasks.daily_routine import DailyRoutineTask
+
+        rows = parse("領取@1172,137|領取@1172,292|領取@1172,447")
+        claim_all = parse("全部領取@1071,22")
+        for weekly_done, expected in (([claim_all + rows, rows], ["全部", "每週", "全部領取"]), ([rows, rows], ["全部", "每週", "單項"])):
+            task, state = DailyRoutineTask.__new__(DailyRoutineTask), {"tab": 175, "left": 1}
+            log = ["全部"]
+
+            def tap(x, y, label="", st=state, l=log, **_k):
+                if x == 51:
+                    st["tab"] = y
+                    l.append("每週" if y == 569 else str(y))
+                else:
+                    st["left"] -= 1
+                    l.append("全部領取" if y < 75 else "單項" if y == 292 else f"錯的{y}")
+
+            def red(_img, roi, st=state):
+                if roi[0] < 200:
+                    return roi[1] == 569 - 72 and st["tab"] == 175
+                return st["left"] > 0 and roi[1] == 292 - 80  # 最上面 915/950 的「領取」是灰的
+
+            task.device = SimpleNamespace(tap=tap, sleep=lambda _s: None)
+            task.nav = SimpleNamespace(
+                return_to_main=lambda: True, find_and_tap=lambda **_k: True, capture=lambda: GRAY,
+                handle_common_popups=lambda *_a: False,
+            )
+            task.vision = SimpleNamespace(
+                has_red_dot=red,
+                ocr=SimpleNamespace(scan=lambda _i, st=state, p=weekly_done: [] if st["tab"] == 175 else p[0 if st["left"] else 1]),
+            )
+            self.assertEqual(task._run_missions(), "領取1批")
+            self.assertEqual(log, expected)
+
+        for text, expected_taps in (("領取獎勵", 1), ("領取", 1), ("已領取", 0)):
+            task, taps = DailyRoutineTask.__new__(DailyRoutineTask), []
+            task.device = SimpleNamespace(tap=lambda *_a, t=taps, **_k: t.append(1), sleep=lambda _s: None)
+            task.nav = SimpleNamespace(
+                look=lambda t=text: (GRAY, parse(f"{t}@1155,636"), None), handle_common_popups=lambda *_a: True
+            )
+            self.assertIs(task._claim_guild_supply(), bool(expected_taps))
+            self.assertEqual(len(taps), expected_taps)
+
+    def test_strategic_panel_options_that_stop_the_sweep_are_changed(self) -> None:
+        """實機面板：信標滿 100 點提示、自動提交道具「關」會讓計劃作戰一直停；已經對的不要再點."""
+        from al_bot.game.tasks import opsi
+
+        ticks = {"商人": 526, "裝置": 451, "信標": 625, "提交": 452}  # 勾選框 x；商人已經是「否」
+        rows = [("是否因神秘商人暫停", "商人", 414), ("是否因塞壬裝置暫停", "裝置", 522),
+            ("信標數據點數提示", "信標", 630), ("自律時自動提交道具", "提交", 738),
+        ]
+        view, taps = {"scroll": 0}, []
+
+        def visible():
+            return [(t, k, y - view["scroll"]) for t, k, y in rows if 275 <= y - view["scroll"] <= 425]
+
+        def draw():
+            img = np.full((720, 1280, 3), 90, np.uint8)
+            for _t, k, y in visible():
+                img[y + 30:y + 40, ticks[k] - 6:ticks[k] + 6] = (60, 255, 120)
+            return img
+
+        def tap(x, y, label="", **_k):
+            taps.append(label)
+            key = next(k for _t, k, ry in visible() if ry + 35 == y)
+            ticks[key] = x
+
+        task = opsi.OperationSirenTask.__new__(opsi.OperationSirenTask)
+        task.device = SimpleNamespace(
+            tap=tap, sleep=lambda _s: None, swipe=lambda *_a, **_k: view.__setitem__("scroll", min(340, view["scroll"] + 116))
+        )
+        task.nav = SimpleNamespace(
+            look=lambda: (draw(), parse("|".join(f"{t}@502,{y}" for t, _k, y in visible())), None), capture=draw
+        )
+        task._tune_panel()
+        self.assertEqual(ticks, {"商人": 526, "裝置": 526, "信標": 451, "提交": 524})
+        self.assertEqual(taps, ["是否因塞壬裝置暫停-否", "信標數據點數提示-關", "自律時自動提交道具-開"])
+
+    def test_open_drawer_is_reused(self) -> None:
+        """退回來時抽屜還開著就直接用，不關掉再打開；要回母港的步驟照樣會關."""
+
+        nav, taps = GameNavigator.__new__(GameNavigator), []
+        drawer = parse("軍事委託@120,270|戰術學院@120,415|前往@465,290|前往@465,433")
+        nav.last_screenshot = GRAY
+        nav.look = lambda: (GRAY, drawer, ScreenState(Screen.DRAWER, ()))
+        nav.capture = lambda: GRAY
+        nav.vision = SimpleNamespace(
+            is_screen_dark=lambda _i: False,
+            ocr=SimpleNamespace(scan=lambda _i: drawer, find_first=lambda _i, _n, boxes=None, **_k: boxes[1]),
+        )
+        nav.tap_and_expect = lambda pos, _e, label: taps.append((pos, label)) or True
+        with mock.patch("al_bot.game.navigator.classify_screen", lambda _b: ScreenState(Screen.DRAWER, ())):
+            self.assertTrue(nav.open_from_drawer("戰術學院", {Screen.TACTICAL}, label="戰術學院"))
+        self.assertEqual(taps, [((465, 433), "抽屜前往戰術學院")])
+
     def test_shop_purchase_needs_the_button_and_the_reward(self) -> None:
         """實機商品視窗：「兌換數量」不是按鈕；沒看到「獲得道具」不能算買到."""
         from types import SimpleNamespace
@@ -1055,6 +1377,14 @@ class LiveLayoutTests(unittest.TestCase):
                 ("能源補給箱", 1000, 4, "", False), ("特別兌換憑證", 100, 200, "", True),
             ],
         )
+
+    def test_a_price_read_backwards_is_not_trusted(self) -> None:
+        from al_bot.game.tasks.opsi_shop import read_store_cards
+
+        img = np.full((720, 1280, 3), 30, dtype=np.uint8)
+        self._paint(img, 1026, 386, (220, 40, 160))
+        cards = read_store_cards(img, parse("裝備研發圖紙..@1062,352|05@1108,386|可兌换次数@1033,416|5/5@1114,416"))
+        self.assertEqual([(c.price, c.left, c.currency) for c in cards], [(None, 5, "token")])
 
     def _stock(self):
         from al_bot.game.tasks.opsi_shop import StoreCard
@@ -1110,6 +1440,7 @@ class LiveLayoutTests(unittest.TestCase):
         wallet, at, order = {"token": 6, "coin": 5300}, [3, 1], []
         task = OpsiShopTask.__new__(OpsiShopTask)
         task.purchases = {}
+        task.config = {}
 
         def swipe(_x1, y1, _x2, y2, *_a, **_k):
             at[1] = min(1, at[1] + 1) if y1 > y2 else max(0, at[1] - 1)
@@ -1136,6 +1467,49 @@ class LiveLayoutTests(unittest.TestCase):
         self.assertEqual(order, ["特別兌換憑證", "超空泡發生器", "結晶化熱強鋼", "常規實驗計劃"])
         self.assertEqual(wallet, {"token": 8, "coin": 100})
 
+    def test_goods_hidden_by_the_batch_button_are_opened_to_read(self) -> None:
+        """最底一排右邊兩格的標價被「批量購買」蓋住：點開看品名後照買；認不出貨幣的不買."""
+        from types import SimpleNamespace
+
+        from al_bot.config import DEFAULT_CONFIG
+        from al_bot.game.tasks.opsi_shop import OpsiShopTask, StoreCard
+
+        def rows(page):
+            top = [StoreCard("裝備研發圖紙..", 300, 1, "token", 898, 337), StoreCard("常規實驗計劃", 20, 0, "", 418, 337)]
+            low = [StoreCard("裝備研發圖紙", None, 2, "", 1058, 631), StoreCard("神秘商品", None, 1, "", 898, 631)]
+            return top if page == 0 else low
+
+        task = OpsiShopTask.__new__(OpsiShopTask)
+        task.config, task.purchases = {}, {}
+        opened, bought, at, wallet = [], [], [0], {"token": 900, "coin": 0}
+        dialog = parse("裝備研發圖紙UR型@629,122|取消@488,638|兌換@790,637")
+        task.device = SimpleNamespace(
+            swipe=lambda _x, a, _y, b, *_: at.__setitem__(0, 1 if a > b else 0), sleep=lambda _s: None,
+            tap=lambda x, y, label="": opened.append((x, y)),
+        )
+        task.nav = SimpleNamespace(look=lambda: (None, dialog, None), cancel_dialog=lambda *_a: True)
+        task._open_store_tab = lambda _tab: None
+
+        def read(tab, page):
+            cards = rows(at[0])
+            for c in cards:
+                c.tab, c.page = tab, page
+                if (tab, c.cx) in task._covered_names and c.cy > 575:
+                    c.name, c.currency = task._covered_names[(tab, c.cx)]
+                if c.name in bought or (c.price == 300 and "plan" in bought):
+                    c.left = 0
+            return cards, dict(wallet)
+
+        def buy(card, item, _cfg, _use_max=True):
+            self.assertEqual(item, "ur_design_plan")
+            bought.append(card.name if card.price is None else "plan")
+            return card.name, 1
+
+        task._read_store_page, task._buy_card = read, buy
+        task._sweep_store([3], DEFAULT_CONFIG["opsi_shop"], 16)
+        self.assertEqual(opened, [(1058, 565)])
+        self.assertEqual(sorted(bought), ["plan", "裝備研發圖紙UR型"])
+
     def test_coins_are_kept_for_the_next_token_tier(self) -> None:
         """再壓制幾個海域就能換的憑證，要先留下黃幣；補給箱不受限制."""
         from al_bot.config import DEFAULT_CONFIG
@@ -1153,6 +1527,113 @@ class LiveLayoutTests(unittest.TestCase):
         self.assertIs(pick_next_purchase([logger, *tiers], cfg, {"token": 0, "coin": 29000})[0], logger)
         self.assertIs(pick_next_purchase([logger, ap_box, *tiers], cfg, {"token": 0, "coin": 22364})[0], ap_box)
         self.assertIs(pick_next_purchase([logger], cfg, {"token": 0, "coin": 22364})[0], logger)
+
+    def test_opsi_plan_unlocks_the_shop_first(self) -> None:
+        """港口商店跟著已壓制海域數解鎖：沒滿 50 先壓制；全開或快重置就先打會消失的座標與要塞."""
+        from datetime import date
+
+        from al_bot.game.tasks.opsi import describe_unlock, plan_stages, read_suppressed_zones
+        from al_bot.game.tasks.opsi_shop import days_to_reset
+
+        info = "出海里程@208,487|999@222,512|壓制統計@340,487|9@370,512|海域探索@200,567|109/360@334,569"
+        self.assertEqual(read_suppressed_zones(parse(info)), 9)
+        self.assertEqual(read_suppressed_zones(parse(info.replace("|9@", "|25@"))), 25)
+        self.assertIsNone(read_suppressed_zones(parse(info.replace("9@370", "?@370"))))
+        self.assertIsNone(read_suppressed_zones(parse("作戰情報@170,135")))
+        self.assertIn("再 5 個", describe_unlock(25))
+        self.assertIn("全部解鎖", describe_unlock(50))
+
+        self.assertEqual([days_to_reset(date(2026, 12, d)) for d in (1, 24, 31)], [31, 8, 1])
+        self.assertEqual(days_to_reset(date(2027, 2, 28)), 1)
+
+        unlock = ["suppress", "coordinates", "stronghold", "farm"]
+        rewards = ["coordinates", "stronghold", "suppress", "farm"]
+        for args, expected in (
+            ((25, 8), unlock), ((None, 8), unlock), ((50, 8), rewards), ((25, 5), rewards),
+            ((25, 2, "unlock"), unlock), ((3, 30, "rewards"), rewards), ((25, 8, "寫錯了"), unlock),
+        ):
+            self.assertEqual(plan_stages(*args), expected, args)
+
+    def test_opsi_buys_boxes_and_goes_on_when_ap_runs_out(self) -> None:
+        """行動力用完：買得到補給箱就接著打，買不到或玩家不同意就結束."""
+        import time
+
+        from al_bot.game.tasks import opsi
+
+        shop_on = {"enabled": True}
+        for cfg, shop_cfg, bought, minutes, expected in (
+            ({}, shop_on, 1, 30, True), ({}, shop_on, 0, 30, False),
+            ({"auto_use_ap_box": False}, shop_on, 1, 30, False), ({"ap_box_min_reserve": 5}, shop_on, 1, 30, False),
+            ({}, {**shop_on, "enabled_items": ["t4_general"]}, 1, 30, False), ({}, {"enabled": False}, 1, 30, False),
+            ({}, shop_on, 1, 5, False),
+        ):
+            task, trips = opsi.OperationSirenTask.__new__(opsi.OperationSirenTask), []
+            task.nav, task.config = None, {"opsi_shop": shop_cfg}
+            task._ap_exhausted, task._ap_refill_error, task._saving_boxes = True, False, False
+            task._deadline = time.time() + minutes * 60
+            task._travel_to_port = lambda name, *_a, t=trips: t.append(name) or True
+            task._ensure_ap = lambda *_a: True
+            with mock.patch.object(opsi, "OpsiShopTask", lambda *_a, b=bought: SimpleNamespace(buy_ap_boxes=lambda: b)):
+                self.assertIs(task._restock_ap(cfg, {"port_actions": 0}), expected, (cfg, shop_cfg, bought, minutes))
+            self.assertIs(task._ap_exhausted, not expected)
+            self.assertEqual(bool(trips), expected or bought == 0)
+        # 進度達標而留著補給箱時，不能又跑去港口花黃幣買新的（實機發生過）
+        task._ap_exhausted, task._saving_boxes, task._deadline = True, True, time.time() + 1800
+        task._travel_to_port = lambda *_a: self.fail("不該去港口")
+        task.config = {"opsi_shop": shop_on}
+        self.assertFalse(task._restock_ap({}, {"port_actions": 0}))
+
+    def test_coins_buy_boxes_first_and_skip_poor_loggers(self) -> None:
+        from al_bot.config import DEFAULT_CONFIG
+        from al_bot.game.tasks import opsi_shop
+        from al_bot.game.tasks.opsi_shop import StoreCard, pick_next_purchase
+
+        cfg, opsi_cfg = DEFAULT_CONFIG["opsi_shop"], DEFAULT_CONFIG["opsi"]
+        box = StoreCard("能源補給箱", 2500, 8, "coin", 1058, 331, tab=1)
+        stock, money = [box, *self._stock()], {"token": 2, "coin": 25413}
+        with mock.patch.object(opsi_shop, "days_to_reset", lambda: 8):
+            self.assertIs(pick_next_purchase(stock, cfg, money, opsi_cfg)[0], box)
+            self.assertEqual(pick_next_purchase(stock, {**cfg, "ap_box_first": False}, money, opsi_cfg)[1], "special_token")
+            self.assertEqual(pick_next_purchase(stock, cfg, {**money, "coin": 2400}, opsi_cfg)[1], "special_token")
+        with mock.patch.object(opsi_shop, "days_to_reset", lambda: 1):  # 最後一天買了來不及用
+            self.assertEqual(pick_next_purchase(stock, cfg, money, opsi_cfg)[1], "special_token")
+
+        rich, strong = {"token": 0, "coin": 200000}, {**opsi_cfg, "clear_abyssal_zones": True, "abyssal_max_corrosion": 5}
+        for name, price, who, wanted in (
+            ("海域座標記錄..", 1000, opsi_cfg, False), ("海域座標記錄..", 3000, opsi_cfg, True),
+            ("塞壬座標記錄..", 36000, opsi_cfg, False), ("塞壬座標記錄..", 60000, strong, True),
+            ("塞壬座標記錄..", 100000, strong, False),
+        ):
+            card = StoreCard(name, price, 1, "coin", 418, 331)
+            self.assertIs(pick_next_purchase([card], cfg, rich, who) is not None, wanted, (name, price))
+
+    def test_campaign_logger_costs_oil_only_when_everything_matches(self) -> None:
+        """5000 石油的記錄儀：標價、庫存、視窗品名、鑽石檢查都對才按兌換，換到後要去儲物艙使用."""
+        from al_bot.game.tasks import opsi_shop
+        from al_bot.game.tasks.opsi_shop import OpsiShopTask, find_campaign_logger
+
+        shop = "特別兌換@196,28|戰役訊息記錄儀@353,323|5000@390,348|可兌换次數@330,373|1/1@395,373|檔案座標記錄..@1001,323|800@1030,348"
+        self.assertEqual(find_campaign_logger(parse(shop)), (353, 323))
+        for bad in (shop.replace("1/1", "0/1"), shop.replace("5000@", "800@"), shop.replace("戰役訊息", "檔案座標")):
+            self.assertIsNone(find_campaign_logger(parse(bad)))
+
+        dialog = "兌换@385,197|EXCHANGE@471,212|戰役訊息記錄儀@616,276|取消@500,509|兌換@785,509"
+        reward = "獲得道具@644,222|購買成功！@632,322|點擊繼續@645,487"
+        for pages, gem, bought in (
+            ([shop, dialog, reward], None, True), ([shop, dialog, shop], None, False),
+            ([shop, dialog.replace("戰役訊息", "檔案座標")], None, False), ([shop, dialog], "鑽石", False),
+            ([shop.replace("1/1", "0/1")], None, False),
+        ):
+            task, taps, queue = OpsiShopTask.__new__(OpsiShopTask), [], [parse(p) for p in pages]
+            task.nav = SimpleNamespace(
+                look=lambda q=queue: (None, q[0], classify_screen(q.pop(0))), cancel_dialog=lambda *_a: True
+            )
+            task.device = SimpleNamespace(tap=lambda x, y, t=taps, **_k: t.append((x, y)), sleep=lambda _s: None)
+            task.vision, task._opsi = None, SimpleNamespace(_open_from_hud=lambda *_a: True, _ensure_opsi_hud=lambda: True)
+            task.use_campaign_logger = lambda: True
+            with mock.patch.object(opsi_shop, "detect_dialog_gem_danger", lambda *_a, g=gem: g):
+                self.assertIs(task.buy_campaign_logger(), bought)
+            self.assertEqual((785, 509) in taps, gem is None and len(pages) == 3)
 
     def test_old_shop_config_keeps_its_behaviour(self) -> None:
         """舊設定沒有新項目：研發物資箱與實驗計劃沿用「金色研發素材」的勾選與順位，也不會自動換憑證."""
@@ -1255,6 +1736,80 @@ class LiveLayoutTests(unittest.TestCase):
             task._move_toward_target = lambda m=movable: m
             self.assertIs(task._run_auto_search_until_clear(zone_label="x", cfg={}, stats={}), expected)
             self.assertEqual(len(started), starts)
+
+    def test_daily_auto_battle_notice_is_acknowledged(self) -> None:
+        import numpy as np
+
+        from al_bot.game.navigator import GameNavigator
+        from al_bot.vision.matcher import ScreenVision
+
+        boxes = parse("訊息@390,183|今日不再提示@783,181|INFORMATION@498,190|注意，自律戰鬥時可能出現以下情況@651,237|知道了@635,520")
+        device = _Device()
+        device.sleep = lambda _s: None  # type: ignore[method-assign]
+        nav = GameNavigator(device, ScreenVision(), save_error_screenshots=False)  # type: ignore[arg-type]
+        self.assertTrue(nav.handle_common_popups(np.zeros((720, 1280, 3), dtype=np.uint8), boxes))
+        self.assertEqual(device.taps, [(635, 520)])
+
+    def test_meta_keeps_fighting_from_the_beacon_list(self) -> None:
+        """打完會回到信標列表，要直接接著打；以前回聊天室重找，打 1 次就結束."""
+        import numpy as np
+
+        from al_bot.game.screen import ScreenState
+        from al_bot.game.tasks import meta_assist as m
+
+        page = (
+            "信標列表@135,27|世界@288,28|好友@406,28|挑戰次數@919,35|{n}/3@1042,37|世界@250,97|好友@212,178|"
+            "世界@181,259|世界@158,378|世界@134,458|世界@106,539|{lv}@149,598|强度@114,603|HP:@232,611|開始挑戰@1132,656"
+        )
+        real = parse(page.format(n=1, lv=15))
+        self.assertIs(classify_screen(real).screen, Screen.META_LIST)
+        self.assertEqual(m.read_list_level(real), 15)
+        self.assertEqual([y for _x, y in m.list_rows(real)], [122, 203, 284, 403, 483, 564])
+        self.assertIsNone(m.level_from_digits("70155"))
+        self.assertEqual(m.level_from_digits("強度3"), 3)
+
+        def run(levels, attempts, wins):
+            """levels：列表由上到下的等級；wins：每次開打是否真的打成."""
+            world = {"at": 0, "left": attempts, "screen": Screen.META_LIST, "chat": 0}
+            fights: list[int] = []
+
+            def look():
+                boxes = parse(page.format(n=world["left"], lv=levels[world["at"]]))
+                return np.zeros((720, 1280, 3), np.uint8), boxes, ScreenState(world["screen"])
+
+            def tap(_x, y, **_kw):
+                world["at"] = max(0, min(len(levels) - 1, world["at"] + (1 if y > 350 else -1)))
+
+            nav = type("Nav", (), {
+                "look": staticmethod(look), "return_to_main": staticmethod(lambda: True), "vision": None,
+                "device": type("D", (), {"tap": staticmethod(tap), "sleep": staticmethod(lambda _s: None)}),
+                "tap_and_expect": staticmethod(lambda *_a, **_k: ScreenState(Screen.META_LIST)),
+            })()
+            task = m.MetaAssistTask(nav, {"meta_assist": {}})
+
+            def enter():
+                world["chat"] += 1
+                return True
+
+            def fight(_boxes):
+                fights.append(levels[world["at"]])
+                ok = wins.pop(0)
+                world["left"] -= ok
+                return ok
+
+            task._enter_meta_chat_or_list = enter
+            task._wait_and_pick_highest_meta = lambda **_k: m.MetaCandidate(levels[0], f"目標{world['chat']}", 900, 600)
+            task._fight_selected_meta = fight
+            res = task.run()
+            return fights, world["chat"], res.details
+
+        # 同一隻還在：連打三次，只進過一次聊天室
+        self.assertEqual(run([15, 15], 3, [True] * 3), ([15, 15, 15], 1, {"cleared": 3, "remain": 0}))
+        # 等級都不高：打完重看列表，選最高的那隻
+        fights, chats, _ = run([3, 5, 9, 4, 2], 2, [True, True])
+        self.assertEqual((fights, chats), ([3, 9], 1))
+        # 打不進去（被別人打掉了）：換下一隻，不重打同一隻
+        self.assertEqual(run([15, 15], 1, [False, True])[0:2], ([15, 15], 1))
 
     def test_meta_data_prompt_is_declined_and_search_restarts(self) -> None:
         """「座標數據已滿，是否立即解析」要按取消；自律被打斷後直接重新啟動，不算完成."""
@@ -1556,6 +2111,7 @@ class LiveLayoutTests(unittest.TestCase):
         for farm, expected in ((True, ["普通海域", "普通海域", "安全海域", "安全海域"]), (False, ["普通海域", "普通海域"])):
             task, started = OperationSirenTask.__new__(OperationSirenTask), []
             task._ap_exhausted, task._was_interrupted, task._interruptions = False, False, 0
+            task._until_ap_empty = task._pace = task._boxes_empty = False
             task.nav = SimpleNamespace(capture=lambda: None)
             task._ensure_opsi_hud = lambda: True
             task._leave_special_zone_if_needed = lambda: True
@@ -1570,6 +2126,33 @@ class LiveLayoutTests(unittest.TestCase):
             rounds = task._run_strategic_rounds({"farm_safe_zone": farm, "safe_zone_max_loops": 10}, {})
             self.assertEqual(started, expected)
             self.assertEqual(rounds, 2 if farm else 1)
+
+    def test_run_until_action_power_is_gone_ignores_round_limit(self) -> None:
+        """最長時間設 0：不受輪數限制，打到行動力用完；但一直空轉時要停."""
+        from al_bot.game.tasks import opsi
+
+        for seconds, ap_rounds, expected in ((200, 25, 25), (5, 999, 5)):
+            task, clock = opsi.OperationSirenTask.__new__(opsi.OperationSirenTask), [1000.0]
+            task._ap_exhausted, task._was_interrupted, task._until_ap_empty, task._pace = False, False, True, False
+            task._deadline, task._boxes_empty, done = 10**12, False, []
+            task.nav = SimpleNamespace(capture=lambda: None)
+            task._ensure_opsi_hud = task._leave_special_zone_if_needed = lambda: True
+            task._read_ap = lambda _img: 100
+            task._start_strategic_search = lambda _mode: True
+            task._time_exceeded = lambda: False
+
+            def ensure(*_a, t=task, d=done, limit=ap_rounds):
+                t._ap_exhausted = len(d) >= limit
+                return not t._ap_exhausted
+
+            def wait(d=done, c=clock, s=seconds, **_k):
+                d.append(1)
+                c[0] += s
+                return True
+
+            task._ensure_ap, task._wait_auto_search_complete = ensure, wait
+            with mock.patch.object(opsi.time, "time", lambda c=clock: c[0]):
+                self.assertEqual(task._run_strategic_rounds({"safe_zone_max_loops": 10}, {}), expected)
 
     def test_button_names_are_not_matched_inside_sentences(self) -> None:
         from al_bot.game.tasks.opsi import find_exact_button
@@ -1613,6 +2196,110 @@ class LiveLayoutTests(unittest.TestCase):
             self.assertFalse(task._ensure_ap(200, {"auto_use_ap_box": False}, {"ap_boxes_used": 0}))
             self.assertIs(task._ap_exhausted, exhausted)
 
+    def test_zones_are_spread_over_the_month(self) -> None:
+        """每天約 2 個海域，重置前 5 天滿 50；進度夠了就留著補給箱，落後才用，追上後停用."""
+        from al_bot.game.tasks import opsi
+
+        due = [opsi.zones_due(d, 31 - d + 1) for d in range(1, 32)]
+        self.assertEqual((due[0], due[12], due[25], due[30]), (2, 25, 50, 50))
+        self.assertEqual(due, sorted(due))
+        self.assertEqual(opsi.zones_due(23, 6), 50)  # 28 天的二月
+        for count, day, left, allowed in (
+            (29, 24, 8, True), (47, 24, 8, False), (50, 24, 8, False), (50, 27, 5, True), (None, 10, 22, True), (2, 1, 31, False),
+        ):
+            self.assertIs(opsi.boxes_allowed_today(count, day, left), allowed, (count, day, left))
+
+        task, seen, counts = opsi.OperationSirenTask.__new__(opsi.OperationSirenTask), [], [1, 2, 3]
+        task._ap_exhausted, task._was_interrupted, task._until_ap_empty, task._pace = False, False, True, True
+        task._deadline, task._boxes_empty, task.nav = 10**12, False, SimpleNamespace(capture=lambda: None)
+        task._ensure_opsi_hud = task._leave_special_zone_if_needed = lambda: True
+        task._read_ap, task._start_strategic_search = (lambda _i: 100), (lambda _m: True)
+        task._time_exceeded, task._wait_auto_search_complete = (lambda: False), (lambda **_k: True)
+        task._read_suppressed = lambda: counts.pop(0)
+
+        def ensure(_min, cfg, _stats, _top=0):
+            seen.append(cfg["auto_use_ap_box"])
+            return cfg["auto_use_ap_box"]
+
+        task._ensure_ap = ensure
+        with mock.patch.object(opsi, "date", SimpleNamespace(today=lambda: SimpleNamespace(day=1))), mock.patch.object(
+            opsi, "days_to_reset", lambda: 31
+        ):
+            self.assertEqual(task._run_strategic_rounds({"auto_use_ap_box": True}, {}), 2)
+        self.assertEqual(seen, [True, True, False])
+        self.assertTrue(task._saving_boxes)
+
+    def test_each_opsi_run_leaves_one_history_row(self) -> None:
+        import tempfile
+
+        from al_bot.game.tasks import opsi
+
+        self.assertEqual(opsi.read_map_coins(parse("200/200@684,36|41@920,36|63742@1104,37")), 63742)
+        self.assertEqual(opsi.read_map_coins(parse("67206十@1106,37")), 67206)
+        self.assertIsNone(opsi.read_map_coins(parse("41@920,36|6s742@1104,37")))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "logs" / "h.csv"
+            for n in (27, None):
+                opsi.append_history({"開始時間": "2026-12-24 18:37", "壓制前": n, "壓制後": 30}, path)
+            lines = path.read_text(encoding="utf-8-sig").splitlines()
+            self.assertEqual(len(lines), 3)  # 標題只有一列
+            self.assertTrue(path.read_bytes().startswith(b"\xef\xbb\xbf"))  # Excel 直接開不會亂碼
+            opsi.append_history({}, Path(folder))  # 路徑不能寫也不會中斷執行
+
+    def test_sweep_tops_up_early_and_still_uses_the_last_points(self) -> None:
+        from al_bot.game.tasks import opsi
+
+        for ap, box, ok, calls in ((53, True, True, 1), (53, False, True, 2), (30, False, False, 1)):
+            task, log = opsi.OperationSirenTask.__new__(opsi.OperationSirenTask), []
+            task._boxes_empty = task._ap_exhausted = False
+
+            def ensure(need, _c, _s, top=0, t=task, a=ap, b=box, g=log):
+                g.append((need, top))
+                t._ap_exhausted = not b and a < need and a < 40
+                return b or a >= need
+
+            task._ensure_ap = ensure
+            self.assertIs(task._ap_for_sweep({}, {}), ok)
+            self.assertEqual(len(log), calls)
+            if ok and not box:  # 箱子用完後，下一輪不再打開視窗找箱子
+                log.clear()
+                self.assertTrue(task._ap_for_sweep({}, {}))
+                self.assertEqual(log, [(40, 0)])
+
+    def test_boxes_are_topped_up_in_one_dialog(self) -> None:
+        """一次補夠好幾個海域，不要每打一個就重開視窗；保留箱數與用完都要停."""
+        from al_bot.game.tasks import opsi
+
+        for stock, reserve, target, used, left_ap in (
+            ({553: 20, 726: 5}, 0, 160, 7, 162), ({553: 3, 726: 5}, 0, 160, 5, 182), ({553: 6}, 3, 160, 3, 82), ({553: 9}, 0, 0, 1, 42),
+        ):
+            with self.subTest(stock=stock, reserve=reserve):
+                task, ap, sel = opsi.OperationSirenTask.__new__(opsi.OperationSirenTask), [22], [553]
+                box = {553: 20, 726: 50}
+                left = dict(stock)
+
+                def tap(x, _y, label="", a=ap, s=sel, n=left, b=box, **_k):
+                    if label == "選擇能源補給箱":
+                        s[0] = x
+                    elif label == "使用能源補給箱":
+                        n[s[0]] -= 1
+                        a[0] += b[s[0]]
+
+                task.device = SimpleNamespace(tap=tap, sleep=lambda _s: None)
+                task.nav = SimpleNamespace(
+                    look=lambda a=ap: (GRAY, [self._b("使用", 823, 558), self._b(str(a[0]), 937, 230)], ScreenState(Screen.DIALOG, ())),
+                    cancel_dialog=lambda *_a: True,
+                )
+                task.vision, task._ap_refill_error = None, False
+                task._read_ap_box_count = lambda _i, x, _b, n=left: n.get(x)
+                with mock.patch.multiple(
+                    opsi, is_ap_refill_dialog=lambda _b: True, ap_dialog_selected_box=lambda _b: True,
+                    detect_dialog_gem_danger=lambda *_a: None, read_ap_in_dialog=lambda _b, a=ap: a[0],
+                ):
+                    self.assertEqual(task._use_ap_box_in_dialog({"ap_box_min_reserve": reserve}, target), used)
+                self.assertEqual(ap[0], left_ap)
+                self.assertFalse(task._ap_refill_error)
+
     def test_port_travel_requires_matching_zone_card(self) -> None:
         from types import SimpleNamespace
 
@@ -1645,6 +2332,261 @@ class LiveLayoutTests(unittest.TestCase):
         self.assertIsNot(classify_screen(overview).screen, Screen.OPSI_MAP)
 
 
+class SupplyShopTests(unittest.TestCase):
+    """2026-12-24 改版後的補給商店（實機文字）."""
+
+    CARDS = (
+        "軍火@281,111|軍需@466,111|艦隊@650,111|*活動期間(26.12.24- 27.01.13)每次更新必定出現外觀裝備箱@458,173|26513@1026,175|"
+        "{name}@297,324|7000@307,373|威斯克科技箱T2@468,324|2000@474,373|快速完成工具@804,324|20@818,373"
+    )
+    DIALOG = "訊息@388,196|INFORMATION@497,204|{name}@649,267|查看詳情@439,413|取消@489,506|兌換@790,507"
+
+    def _run(self, names: list[str], full_name: str):
+        from types import SimpleNamespace
+
+        from al_bot.game.tasks.event_shop import EventShopTask
+
+        taps: list[str] = []
+        page = {"now": "shop"}
+        left = list(names)
+
+        class Device:
+            def tap(self, x, y, label="", **_kw):
+                taps.append(f"{label}@{int(x)},{int(y)}")
+                page["now"] = "dialog" if label.startswith("選購") else "shop"
+
+            def sleep(self, _s):
+                pass
+
+            def swipe(self, *_a, **_kw):
+                page["now"] = "end"
+
+        def scan(_img=None, roi=None):
+            if page["now"] == "dialog":
+                return parse(self.DIALOG.format(name=full_name))
+            if page["now"] == "end":
+                return []
+            return parse(self.CARDS.format(name=left.pop(0) if len(left) > 1 else left[0]))
+
+        def buy(**_kw):
+            taps.append("buy")
+            page["now"] = "reward"
+            return True
+
+        def cancel(*_a):
+            taps.append("cancel")
+            page["now"] = "shop"
+            return True
+
+        vision = ScreenVision()
+        vision.ocr.scan = scan  # type: ignore[method-assign]
+        nav = SimpleNamespace(
+            device=Device(), vision=vision, capture=lambda: GRAY, handle_common_popups=lambda *_a: False,
+            look=lambda: (GRAY, [], ScreenState(Screen.REWARD)), find_and_tap=buy, cancel_dialog=cancel,
+            return_to_main=lambda: None,
+        )
+        task = EventShopTask(nav, {"event_shop": {"buy_appearance_box": True, "buy_keywords": []}})  # type: ignore[arg-type]
+        task._enter_supply_shop = lambda: True  # type: ignore[method-assign]
+        return task.run(), taps
+
+    def test_box_is_bought_even_when_its_scrolling_name_is_cut(self) -> None:
+        result, taps = self._run(["備箱(浪漫心意)", "裝備箱(浪漫心意", "已售罄"], "外觀裝備箱(浪漫心意)")
+        self.assertEqual(result.actions, 1)
+        self.assertEqual(taps[:2], ["選購軍火商品-裝備箱(浪漫心意@297,299", "buy"])  # 不點頁首公告
+
+    def test_other_boxes_are_cancelled_after_reading_the_full_name(self) -> None:
+        result, taps = self._run(["裝備箱(某某", "裝備箱(某某", "已售罄"], "普通裝備箱(某某)")
+        self.assertEqual(result.actions, 0)
+        self.assertNotIn("buy", taps)
+        self.assertIn("cancel", taps)
+
+
+class CrashRecoveryTests(unittest.TestCase):
+    """閃退後重新開啟，並從同一個任務接著做."""
+
+    def _run(self, crashes: list[Exception], limit: int, *, ready_error: Exception | None = None):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from al_bot.config import ConfigManager
+        from al_bot.engine import runner as engine
+        from al_bot.game.tasks.base import TaskResult
+
+        log: list[str] = []
+
+        class Task:
+            display_name = "測試任務"
+
+            def __init__(self, _nav, _cfg):
+                pass
+
+            def run(self):
+                log.append("run")
+                if crashes:
+                    raise crashes.pop(0)
+                return TaskResult("測試任務", True, "完成")
+
+        class Nav:
+            def __init__(self, device, **_kw):
+                self.device = device
+
+            def ensure_game_ready(self, **_kw):
+                log.append("ready")
+                if ready_error is not None and log.count("ready") > 1:
+                    raise ready_error
+
+        ld = mock.Mock()
+        ld.ensure_running.side_effect = lambda *_a, **_k: log.append("emulator")
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(engine, "GameNavigator", Nav), \
+                mock.patch.object(engine, "InstanceLock", mock.Mock()), \
+                mock.patch.object(engine, "set_keep_awake", lambda on: log.append(f"awake {on}")), \
+                mock.patch.dict(engine.TASK_REGISTRY, {"opsi": Task}):
+            mgr = ConfigManager(Path(tmp) / "config.yaml")
+            mgr.update({"emulator": {"max_crash_restarts": limit}, "daily_routine": {"missions": False}})
+            bot = engine.BotRunner(mgr)
+            bot._build_ldplayer = lambda: ld
+            bot._build_device = lambda _ld: mock.Mock()
+            bot._get_vision = lambda: None
+            results = bot._run_worker(["opsi"], "測試")
+        self.assertEqual((log.pop(0), log.pop()), ("awake True", "awake False"))
+        return log, results, bot
+
+    def test_same_task_continues_after_emulator_or_game_crash(self) -> None:
+        from al_bot.device.adb import DeviceLostError
+        from al_bot.game.navigator import GameCrashedError
+
+        log, results, bot = self._run([DeviceLostError("模擬器已關閉或斷線"), GameCrashedError("遊戲閃退了")], 3)
+        self.assertEqual(log, ["emulator", "ready", "run"] * 3)
+        self.assertEqual([(r.success, r.summary) for r in results], [(True, "完成")])
+        self.assertEqual(bot.last_error, "")
+
+    def test_restarts_are_limited_and_can_be_turned_off(self) -> None:
+        from al_bot.game.navigator import GameCrashedError
+
+        for limit in (0, 2):
+            log, results, bot = self._run([GameCrashedError("遊戲閃退了") for _ in range(9)], limit)
+            self.assertEqual((log.count("run"), results, bot.state), (limit + 1, [], "error"))
+            self.assertIn("遊戲閃退了", bot.last_error)
+
+    def test_logged_out_account_after_a_crash_still_stops(self) -> None:
+        from al_bot.game.navigator import AccountLoginRequiredError, GameCrashedError
+
+        log, _, bot = self._run([GameCrashedError("遊戲閃退了")], 3, ready_error=AccountLoginRequiredError("請先登入"))
+        self.assertEqual(log.count("run"), 1)
+        self.assertIn("請先登入", bot.last_error)
+
+    def test_emulator_desktop_only_ever_taps_the_game_icon(self) -> None:
+        """桌面的「遊戲儲值」曾被當成付費視窗，點「空白處」關閉時點開了廣告."""
+        import numpy as np
+
+        from al_bot.game.navigator import GameCrashedError, GameNavigator
+        from al_bot.vision.matcher import ScreenVision
+
+        ads = parse(
+            "搜索熱門遊戲@485,66|System Apps@108,211|雷電商店@285,210|遊戲儲值@462,210|封魔道士：鬼鎮摸金@639,661"
+        )
+        taps: list[tuple[int, int]] = []
+
+        class Device:
+            def tap(self, x, y, **_kw):
+                taps.append((x, y))
+
+            def sleep(self, _s):
+                pass
+
+        nav = GameNavigator(Device(), ScreenVision(), save_error_screenshots=False)  # type: ignore[arg-type]
+        blank = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.assertTrue(nav.handle_common_popups(blank, ads))
+        self.assertEqual(taps, [])
+        self.assertTrue(nav.handle_common_popups(blank, [*ads, *parse("碧藍航線@640,210")]))
+        self.assertEqual(taps, [(640, 165)])
+        nav._game_pkg = "com.game"
+        with self.assertRaises(GameCrashedError):
+            nav.handle_common_popups(blank, ads)
+        self.assertEqual(len(taps), 1)
+
+    def test_mission_rewards_are_claimed_again_before_midnight(self) -> None:
+        """23:59 才打完演習就換日，之後達成的任務獎勵沒領到，也不會寄到信箱."""
+        import tempfile
+        from datetime import datetime
+        from pathlib import Path
+        from unittest import mock
+
+        from al_bot.config import ConfigManager
+        from al_bot.engine import runner as engine
+        from al_bot.game.tasks.base import TaskResult, seconds_to_daily_reset
+
+        self.assertEqual(seconds_to_daily_reset(datetime(2026, 12, 31, 23, 40)), 1200)
+
+        def run(names, left, *, pauses=0, enabled=True):
+            log, pause = [], [True] * pauses
+
+            def fake(key):
+                def go(_self):
+                    log.append(key)
+                    paused = key == "opsi" and bool(pause) and pause.pop()
+                    return TaskResult(key, True, "", details={"paused_for_reset": paused})
+                return type(key, (), {"display_name": key, "__init__": lambda *_a: None, "run": go})
+
+            with tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(engine, "GameNavigator", mock.Mock()), \
+                    mock.patch.object(engine, "InstanceLock", mock.Mock()), \
+                    mock.patch.object(engine, "set_keep_awake", mock.Mock()), \
+                    mock.patch.object(engine, "seconds_to_daily_reset", lambda: left), \
+                    mock.patch.dict(engine.TASK_REGISTRY, {k: fake(k) for k in engine.TASK_REGISTRY}):
+                mgr = ConfigManager(Path(tmp) / "config.yaml")
+                mgr.update({"daily_routine": {"missions": enabled}})
+                bot = engine.BotRunner(mgr)
+                bot._build_ldplayer = bot._build_device = bot._get_vision = mock.Mock()
+                bot._run_worker(names, "測試")
+            self.assertEqual(bot.last_error, "")
+            return " ".join(log).replace("mission_claim", "領")
+
+        self.assertEqual(run(["daily_routine"], 7200), "daily_routine")
+        self.assertEqual(run(["daily_routine", "pvp", "meta_assist", "opsi"], 7200), "daily_routine pvp meta_assist 領 opsi 領")
+        self.assertEqual(run(["pvp", "meta_assist"], 600), "pvp 領 meta_assist 領")
+        self.assertEqual(run(["pvp", "opsi"], 7200, pauses=1), "pvp 領 opsi 領 opsi 領")
+        self.assertEqual(run(["pvp", "opsi"], 600, enabled=False), "pvp opsi")
+
+    def test_leftover_filter_window_is_cancelled_not_backed_out(self) -> None:
+        """篩選視窗的「排序」「稀有度」曾被當成頁名，一直點左上角沒有作用的返回."""
+        import numpy as np
+
+        from al_bot.game.navigator import GameNavigator
+        from al_bot.vision.matcher import ScreenVision
+
+        boxes = parse("排序@58,53|稀有度@287,55|等級@435,56|SORT@108,64|索引@58,126|全部@288,130|驅逐@729,129|陣營。@58,257|全陣營@288,259|稀有度@71,444|附加索引@85,516|無限制@288,519|可強化@730,519|取消@479,671|確定@801,671")
+        state = classify_screen(boxes)
+        self.assertIs(state.screen, Screen.FILTER)
+        device = _Device()
+        device.sleep = lambda _s: None  # type: ignore[method-assign]
+        nav = GameNavigator(device, ScreenVision(), save_error_screenshots=False)  # type: ignore[arg-type]
+        self.assertTrue(nav._leave_overlay(np.zeros((720, 1280, 3), dtype=np.uint8), boxes, state))
+        self.assertEqual(device.taps, [(479, 671)])
+
+    def test_game_process_must_be_missing_twice(self) -> None:
+        from types import SimpleNamespace
+
+        from al_bot.game.navigator import GameCrashedError, GameNavigator
+
+        nav = GameNavigator.__new__(GameNavigator)
+        for answers, crashed in (([False, False], True), ([False, True], False), ([None], False), ([True], False)):
+            left = list(answers)
+            nav.device = SimpleNamespace(
+                is_app_running=lambda _p: left.pop(0), sleep=lambda _s: None, screenshot=lambda: "frame"
+            )
+            nav._game_pkg, nav._alive_checked_at = "com.game", 0.0
+            if crashed:
+                with self.assertRaises(GameCrashedError):
+                    nav.capture()
+            else:
+                self.assertEqual(nav.capture(), "frame")
+                self.assertEqual(nav.capture(), "frame")  # 3 秒內不重複問
+            self.assertEqual(left, [])
+
+
 class ScreenshotRetryTests(unittest.TestCase):
     def _device(self, failures: int):
         from al_bot.device.adb import ADBDevice, DeviceError
@@ -1673,6 +2615,22 @@ class ScreenshotRetryTests(unittest.TestCase):
         dev, _, device_error = self._device(failures=99)
         with self.assertRaises(device_error):
             dev.capture_raw()
+
+    def test_closed_emulator_stops_at_once(self) -> None:
+        """模擬器被關掉時不再重試到底；只是逾時、裝置還在清單上時照樣重試."""
+        from al_bot.device.adb import CAPTURE_ATTEMPTS, DeviceLostError
+
+        dev, calls, _ = self._device(failures=99)
+        dev.list_devices = lambda: []
+        with self.assertRaises(DeviceLostError):
+            dev.capture_raw()
+        self.assertEqual(len(calls), 3)
+        dev, calls, device_error = self._device(failures=99)
+        dev.list_devices = lambda: [("emulator-5554", "device")]
+        with self.assertRaises(device_error) as caught:
+            dev.capture_raw()
+        self.assertNotIsInstance(caught.exception, DeviceLostError)
+        self.assertEqual(len(calls), CAPTURE_ATTEMPTS)
 
 
 if __name__ == "__main__":

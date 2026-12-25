@@ -6,7 +6,9 @@ from collections import deque
 from datetime import datetime
 import logging
 from logging.handlers import TimedRotatingFileHandler
+import os
 from pathlib import Path
+import shutil
 import sys
 import threading
 from typing import Any
@@ -50,6 +52,21 @@ memory_log_handler = MemoryLogHandler(maxlen=500)
 _configured = False
 
 
+def rotate_log(source: str, dest: str) -> None:
+    """
+    每日換檔。控制台開著、排程又同時在跑時，Windows 不准改名使用中的檔案，
+    改成複製一份再清空；不處理的話，跨過半夜之後的日誌會全部寫不進檔案。
+    """
+    if not os.path.exists(source):
+        return
+    try:
+        os.rename(source, dest)
+    except PermissionError:
+        shutil.copyfile(source, dest)
+        with open(source, "w", encoding="utf-8"):
+            pass
+
+
 def setup_logging(level: int = logging.INFO, log_dir: Path | None = None) -> logging.Logger:
     global _configured
     root_logger = logging.getLogger("al_bot")
@@ -81,6 +98,7 @@ def setup_logging(level: int = logging.INFO, log_dir: Path | None = None) -> log
         backupCount=14,
         encoding="utf-8",
     )
+    file_handler.rotator = rotate_log
     file_handler.setFormatter(fmt)
     root_logger.addHandler(file_handler)
 
