@@ -25,7 +25,7 @@
 1. 到 [Releases](https://github.com/hans950501/UL0501/releases/latest) 下載 `AzurLaneBot-v*-win64.zip`，解壓縮到任意資料夾。
 2. 雷電模擬器開啟 **ADB 偵錯 →「開啟本地連線」**，解析度 16:9。
 3. 雙擊 **`AzurLaneBot.exe`**，瀏覽器會打開 `http://127.0.0.1:8765`。
-4. 每日自動執行：在該資料夾的 PowerShell 執行 `powershell -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -Times "00:20,20:00" -Tasks "all"`（會用無視窗的 `AzurLaneBotW.exe` 背景執行）。
+4. 每日自動執行：控制台 →「基礎與排程設定」→「每日自動排程」選好時間和任務，按「套用排程」。也可以在該資料夾的 PowerShell 執行 `powershell -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -Times "00:20,20:00" -Tasks "all"`（會用無視窗的 `AzurLaneBotW.exe` 背景執行）。
 
 詳細說明見壓縮檔內的 `使用說明.txt`。exe 沒有數位簽章，Windows SmartScreen 可能會攔下：請確認是從本倉庫 Releases 下載，並比對 `.sha256` 雜湊值。
 
@@ -45,7 +45,7 @@
 
 ### 3. 啟動控制台或設定每日自動執行
 - **日常操作與調整策略**：雙擊 **`scripts\start_webui.bat`**，瀏覽器會自動開啟 `http://127.0.0.1:8765`。
-- **最省資源每日自動執行（平時 0 MB 常駐）**：在控制台勾選「完成後自動關閉模擬器」，再於 PowerShell 執行：
+- **最省資源每日自動執行（平時 0 MB 常駐）**：在控制台勾選「完成後自動關閉模擬器」，並在「每日自動排程」按「套用排程」；或於 PowerShell 執行：
   ```powershell
   powershell -ExecutionPolicy Bypass -File .\scripts\register_task.ps1 -Times "00:20,20:00" -Tasks "all"
   ```

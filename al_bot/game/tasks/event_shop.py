@@ -16,7 +16,7 @@ from al_bot.game.navigator import detect_dialog_gem_danger
 from al_bot.game.screen import Screen
 from al_bot.game.tasks.base import BaseTask, TaskResult
 from al_bot.logger import get_logger
-from al_bot.vision.text_norm import text_matches
+from al_bot.vision.text_norm import normalize_text, text_matches
 
 logger = get_logger("task.event_shop")
 
@@ -59,6 +59,12 @@ def read_item_price(boxes: list[Any], cx: int, name_cy: int) -> int | None:
         if abs(b.cx - cx) <= 45 and 30 <= b.cy - name_cy <= 72 and re.fullmatch(r"\d{1,6}", b.text.strip()):
             return int(b.text)
     return None
+
+
+def may_be_appearance_box(name: str) -> bool:
+    """品名太長時會左右捲動，常常只看得到「裝備箱(浪漫心意」；先當候選，打開購買視窗看到全名才買."""
+    norm = normalize_text(name)
+    return any(normalize_text(k) in norm for k in ("裝備箱", "外觀"))
 
 
 def should_buy_event_item(item_text: str, cfg: dict[str, Any]) -> bool:
@@ -115,6 +121,14 @@ class EventShopTask(BaseTask):
                 self.device.sleep(0.8)
                 continue
 
+            # 品名在捲動，這一眼沒看到外觀箱就多看幾次
+            for _ in range(4 if buy_app else 0):
+                if any(may_be_appearance_box(b.text) and read_item_price(boxes, b.cx, b.cy) is not None for b in boxes):
+                    break
+                self.device.sleep(1.0)
+                img = self.nav.capture()
+                boxes = self.vision.ocr.scan(img, roi=(140, 120, 1240, 660))
+
             spent = 0  # 這一頁截圖之後已花掉的物資
             for b in boxes:
                 if bought >= max_buys:
@@ -123,9 +137,16 @@ class EventShopTask(BaseTask):
                 nearby = " ".join(
                     x.text for x in boxes if abs(x.cx - b.cx) <= 100 and abs(x.cy - b.cy) <= 90
                 )
-                if not should_buy_event_item(nearby, cfg):
-                    continue
-                if not should_buy_event_item(b.text, cfg):
+                # 頁首公告「必定出現外觀裝備箱」也含品名，下面沒有標價的都不是商品
+                candidate = (
+                    buy_app and may_be_appearance_box(b.text) and read_item_price(boxes, b.cx, b.cy) is not None
+                )
+                if candidate:
+                    if text_matches(nearby, ("已售罄", "售罄", "售完", "已購買")):
+                        continue
+                elif may_be_appearance_box(b.text) or not (
+                    should_buy_event_item(nearby, cfg) and should_buy_event_item(b.text, cfg)
+                ):
                     continue
                 if cfg.get("avoid_gem_items", True) and has_red_gem_price_icon(img, b.cx, b.cy):
                     logger.info("略過鑽石標價商品（偵測到紅尖尖圖示）：%s", b.text)
@@ -159,6 +180,14 @@ class EventShopTask(BaseTask):
                     self.device.sleep(0.8)
                     continue
 
+                full_name = " ".join(q.text for q in dlg_boxes)
+                if candidate and not should_buy_event_item(full_name, cfg):
+                    logger.info("打開後不是要買的外觀箱，取消：%s", full_name[:60])
+                    if not self.nav.cancel_dialog(dlg_img, dlg_full):
+                        self.device.tap(*POS["safe_blank"], label="關閉商品視窗")
+                    self.device.sleep(0.8)
+                    continue
+
                 buy_btn = self.nav.find_and_tap(
                     keywords=("購買", "兌換", "確定", "確認"),
                     roi=ROI_REGIONS["center_dialog"],
@@ -166,7 +195,14 @@ class EventShopTask(BaseTask):
                     label="確認購買軍火商品",
                 )
                 if buy_btn:
-                    self.device.sleep(1.1)
+                    self.device.sleep(1.5)
+                    after_img, after_boxes, after = self.nav.look()
+                    if after.screen is not Screen.REWARD:
+                        logger.warning("按了兌換但沒看到獲得道具（目前是 %s），不算買到：%s", after, b.text)
+                        self.nav.cancel_dialog(after_img, after_boxes)
+                        self.device.sleep(0.8)
+                        continue
+                    logger.info("已購買：%s", full_name[:60])
                     self.device.tap(*POS["safe_blank"], label="關閉購買獲得提示")
                     bought += 1
                     spent += pending
@@ -184,10 +220,13 @@ class EventShopTask(BaseTask):
         return TaskResult(self.display_name, True, summary, actions=bought, details={"bought": bought})
 
     def _enter_supply_shop(self) -> bool:
-        """從母港進入普通補給商店（商店首頁 -> 右下『補給商店』-> 軍火分頁）."""
+        """
+        從母港進入普通補給商店的軍火分頁。
+        2026-12-24 改版後要走左側選單「補給道具」->「補給商店」；舊版面是商店首頁右下的『補給商店』。
+        """
         if not self.nav.open_from_main("商店", POS["main_shop"], {Screen.SHOP}):
             return False
-        for _ in range(3):
+        for _ in range(5):
             img, boxes, state = self.nav.look()
             if state.screen is not Screen.SHOP:
                 if not self.nav.handle_common_popups(img, boxes):
@@ -200,10 +239,14 @@ class EventShopTask(BaseTask):
                 self.device.tap(tab.cx, tab.cy, label="補給商店-軍火分頁")
                 self.device.sleep(1.0)
                 return True
-            entry = self.vision.ocr.find_first(img, ("補給商店",), roi=(880, 600, 1270, 700), boxes=boxes)
+            entry = (
+                self.vision.ocr.find_first(img, ("補給商店",), roi=(880, 600, 1270, 700), boxes=boxes)
+                or self.vision.ocr.find_first(img, ("補給商店",), roi=(30, 400, 180, 700), boxes=boxes)
+                or self.vision.ocr.find_first(img, ("補給道具",), roi=(30, 110, 180, 700), boxes=boxes)
+            )
             if entry is None:
                 break
-            self.device.tap(entry.cx, entry.cy, label="進入補給商店")
+            self.device.tap(entry.cx, entry.cy, label=f"進入{entry.text}")
             self.device.sleep(2.0)
         logger.warning("未確認進入普通補給商店，已中止避免誤點")
         self.nav.save_debug_screenshot("supply_shop_enter_failed")

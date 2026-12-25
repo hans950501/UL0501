@@ -20,7 +20,7 @@ from al_bot.config import (
     TASK_ORDER_ITEMS,
 )
 from al_bot.engine.runner import BotRunner
-from al_bot.engine.scheduler import DailyScheduler
+from al_bot.engine.windows_tasks import SCHEDULE_SLOTS, WindowsTaskWatcher, apply_schedules
 from al_bot.logger import get_logger, memory_log_handler
 
 logger = get_logger("web")
@@ -32,11 +32,10 @@ class _AppContext:
         self,
         cfg_mgr: ConfigManager,
         runner: BotRunner,
-        scheduler: DailyScheduler,
     ) -> None:
         self.cfg_mgr = cfg_mgr
         self.runner = runner
-        self.scheduler = scheduler
+        self.windows_tasks = WindowsTaskWatcher()
 
 
 def _make_handler(ctx: _AppContext):
@@ -80,7 +79,10 @@ def _make_handler(ctx: _AppContext):
 
                 if path == "/api/status":
                     data = ctx.runner.get_status()
-                    data["schedule"] = ctx.scheduler.get_next_run_info()
+                    data["schedule"] = ctx.windows_tasks.info()
+                    # 舊版的內建排程已移除；以前靠它跑的玩家要重新套用
+                    data["schedule"]["legacy_enabled"] = bool(ctx.cfg_mgr.data.get("schedule", {}).get("enabled"))
+                    data["schedule"]["slots"] = SCHEDULE_SLOTS
                     self._send_json(data)
                     return
 
@@ -126,6 +128,22 @@ def _make_handler(ctx: _AppContext):
                     updated = ctx.cfg_mgr.update(patch)
                     logger.info("已透過 Web 控制台更新並儲存設定檔")
                     self._send_json({"ok": True, "config": updated})
+                    return
+
+                if path == "/api/schedule":
+                    origin = self.headers.get("Origin")
+                    if origin and urlparse(origin).netloc != self.headers.get("Host"):
+                        self._send_json({"ok": False, "error": "只能從控制台設定排程"}, status=HTTPStatus.FORBIDDEN)
+                        return
+                    order = ctx.cfg_mgr.data.get("schedule", {}).get("task_order")
+                    try:
+                        apply_schedules(self._read_json_body().get("schedules") or [], order)
+                    except ValueError as exc:
+                        self._send_json({"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                        return
+                    finally:
+                        ctx.windows_tasks.reload()
+                    self._send_json({"ok": True})
                     return
 
                 if path == "/api/run":
@@ -175,7 +193,6 @@ def _make_handler(ctx: _AppContext):
 def start_web_server(
     cfg_mgr: ConfigManager,
     runner: BotRunner,
-    scheduler: DailyScheduler,
     *,
     host: str | None = None,
     port: int | None = None,
@@ -183,7 +200,7 @@ def start_web_server(
     web_cfg = cfg_mgr.data.get("web", {})
     bind_host = host if host is not None else str(web_cfg.get("host", "127.0.0.1"))
     bind_port = int(port if port is not None else web_cfg.get("port", 8765))
-    ctx = _AppContext(cfg_mgr, runner, scheduler)
+    ctx = _AppContext(cfg_mgr, runner)
     server = ThreadingHTTPServer((bind_host, bind_port), _make_handler(ctx))
     actual_host, actual_port = server.server_address
     logger.info("輕量 Web 控制台已啟動：http://%s:%d", actual_host, actual_port)

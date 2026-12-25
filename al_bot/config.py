@@ -187,6 +187,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "boot_timeout_sec": 120,
         "package_name": "com.hkmanjuu.azurlane.gp",
         "auto_start_game": True,
+        "max_update_mb": 2000,
+        "max_crash_restarts": 3,  # 模擬器或遊戲閃退時，一次執行最多自動重開幾次；0 = 不重開
     },
     "runtime": {
         "action_delay_min": 0.45,
@@ -199,19 +201,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "stop_on_dock_full": True,
         "low_cpu_sleep_sec": 1.5,
     },
+    # 觸發時間與要跑的任務存在 Windows 工作排程器（控制台「每日自動排程」或 register_task.ps1 設定）
     "schedule": {
-        "enabled": True,
-        "daily_times": ["00:20", "12:30", "20:00"],
-        "run_daily_raids": True,
-        "run_daily_routine": True,
-        "run_daily_hard": True,
-        "run_research": True,
-        "run_pvp": True,
-        "run_meta_assist": True,
-        "run_event_shop": True,  # 普通補給商店（軍火/外觀裝備箱）
-        "run_opsi_shop": True,  # 大世界四港自動掃貨（裝備強化/研發素材）
-        "run_opsi": True,
-        "opsi_times": ["00:20", "20:00"],
         "task_order": copy.deepcopy(DEFAULT_TASK_ORDER),
     },
     "daily_raids": {
@@ -293,6 +284,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         ],
         "use_free_refresh": True,
         "coin_min_reserve": 0,  # 做完會讓物資低於這個數量的科研不選
+        "material_min_stock": 0,  # 科研要交的東西，持有量低於這個數就不選；0 = 不限制
+        "stop_condition_projects": False,  # 研究室被條件沒達成的科研占住時自動停掉（進度 0 且沒交過材料才停）
+        "allow_condition_projects": False,  # 選要另外達成條件（例如通關 5 次）的科研；達成前會占住研究室
     },
     "pvp": {
         "enabled": True,
@@ -351,12 +345,20 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "enabled_items": copy.deepcopy(OPSI_SHOP_RECOMMENDED_ENABLED),
         "custom_buy_keywords": [],  # 玩家可額外自訂想買的特定裝備研發材料名稱
         "max_purchases_per_port": 16,
+        "ap_box_first": True,  # 黃幣先買能源補給箱（多壓制海域、解鎖更多商品），再換特別兌換憑證
         "coin_min_reserve": 0,  # 掃貨時至少留下多少黃幣（作戰補給憑證）不花
+        "auto_buy_campaign_logger": False,  # 每月初花 5000 石油換「戰役訊息記錄儀」並使用（解除整個月的海域移動限制）
         "auto_buy_archive_logger": False,  # 用兌換券換「檔案座標記錄儀」（每次最多一個，有未完成的檔案任務時不換）
     },
     "opsi": {
         "enabled": True,
-        "max_runtime_minutes": 45,
+        "max_runtime_minutes": 45,  # 0＝不限時間與輪數，打到行動力（和允許使用的補給箱）用完
+        # 日常任務之後的順序：auto＝還沒壓制滿 50 個海域先壓制（解鎖商店），全開或快月底改先打座標與要塞；
+        # unlock＝一律先壓制；rewards＝一律先打座標與要塞
+        "strategy": "auto",
+        # 把 50 個海域平均分到整個月：進度沒落後時只用自然恢復的行動力，補給箱留著；落後或快重置時才用箱子追
+        "spread_over_month": True,
+        "tune_panel": True,  # 開跑前把計劃作戰面板調成不會中途停下（信標提示關、自動提交道具開、不因商人暫停）；侵蝕等級不改
         "fleet_index": 1,
         "auto_use_ap_box": True,
         "ap_box_min_reserve": 0,

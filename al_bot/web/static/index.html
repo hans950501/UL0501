@@ -333,7 +333,8 @@
       <div class="card">
         <h2>每日自動排程</h2>
         <div class="stat-val" id="nextRunVal">--</div>
-        <div class="muted" id="scheduleTimes">讀取中...</div>
+        <div class="muted" id="scheduleTimes" style="white-space:pre-line;">讀取中...</div>
+        <div id="scheduleWarn" style="display:none; margin-top:6px; color:#fbbf24; font-size:13px;"></div>
       </div>
       <div class="card">
         <h2>已自訂按鈕範本</h2>
@@ -397,24 +398,18 @@
         <div class="form-row"><label>執行前自動啟動模擬器</label><input type="checkbox" id="cfg_auto_launch"></div>
         <div class="form-row"><label>完成後自動關閉模擬器省資源</label><input type="checkbox" id="cfg_auto_close_after_run"></div>
         <div class="form-row"><label>自動啟動碧藍航線 App</label><input type="checkbox" id="cfg_auto_start_game"></div>
+        <div class="form-row"><label>遊戲更新自動下載上限 (MB，0=不下載)</label><input type="number" min="0" step="100" id="cfg_max_update_mb"></div>
+        <div class="form-row"><label>閃退時最多自動重開幾次 (0=不重開)</label><input type="number" min="0" max="20" id="cfg_max_crash_restarts"></div>
         <div class="form-row"><label>船塢已滿時安全中止戰鬥</label><input type="checkbox" id="cfg_stop_on_dock_full"></div>
         <div class="form-row"><label>戰鬥等待省電休眠間隔 (秒)</label><input type="number" step="0.5" min="0.5" id="cfg_low_cpu_sleep_sec"></div>
       </div>
 
       <div class="card">
         <h2>⏰ 每日自動排程</h2>
-        <div class="form-row"><label>啟用內建背景排程</label><input type="checkbox" id="cfg_sched_enabled"></div>
-        <div class="form-row"><label>每日觸發時間 (逗號分隔)</label><input type="text" id="cfg_daily_times" placeholder="00:20, 12:30, 20:00"></div>
-        <div class="form-row"><label>大世界專屬時段 (留空皆跑)</label><input type="text" id="cfg_opsi_times" placeholder="00:20, 20:00"></div>
-        <div class="form-row"><label>包含：每日挑戰</label><input type="checkbox" id="cfg_sched_raids"></div>
-        <div class="form-row"><label>包含：困難關卡</label><input type="checkbox" id="cfg_sched_hard"></div>
-        <div class="form-row"><label>包含：每日例行</label><input type="checkbox" id="cfg_sched_routine"></div>
-        <div class="form-row"><label>包含：軍部研究室</label><input type="checkbox" id="cfg_sched_research"></div>
-        <div class="form-row"><label>包含：演習</label><input type="checkbox" id="cfg_sched_pvp"></div>
-        <div class="form-row"><label>包含：世界頻道 META</label><input type="checkbox" id="cfg_sched_meta"></div>
-        <div class="form-row"><label>包含：普通補給商店</label><input type="checkbox" id="cfg_sched_event_shop"></div>
-        <div class="form-row"><label>包含：大世界裝備掃貨</label><input type="checkbox" id="cfg_sched_opsi_shop"></div>
-        <div class="form-row"><label>包含：大型作戰（大世界清圖）</label><input type="checkbox" id="cfg_sched_opsi"></div>
+        <div class="muted" style="margin-bottom:8px;">由 Windows 工作排程器執行，不用開著控制台；電腦要開機並登入（睡眠可喚醒，關機不行）。</div>
+        <div id="scheduleSlots" class="muted">讀取中...</div>
+        <button type="button" onclick="applySchedule()">套用排程</button>
+        <span id="scheduleMsg" class="muted"></span>
         <div style="margin-top:12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
             <span style="font-size:13px;color:var(--muted);">⇅ 任務完成順序（拖曳或按 ▲/▼ 調整，由上往下依序執行）</span>
@@ -460,7 +455,14 @@
         </div>
         <div class="muted" style="margin-bottom:8px;">先選一種玩法風格，再逐項微調；按儲存才生效。</div>
         <div class="form-row"><label>啟用大型作戰代打</label><input type="checkbox" id="cfg_opsi_enabled"></div>
-        <div class="form-row"><label>單次最長執行時間 (分鐘)</label><input type="number" id="cfg_opsi_max_min" min="5" max="180"></div>
+        <div class="form-row"><label>單次最長執行時間（分鐘；0＝不限時間與輪數，打到行動力用完）</label><input type="number" id="cfg_opsi_max_min" min="0" max="720"></div>
+        <div class="form-row"><label>海域壓制平均分到整個月（進度沒落後就不用補給箱，落後或快重置才用）</label><input type="checkbox" id="cfg_opsi_spread"></div>
+        <div class="form-row"><label>自動調整計劃作戰面板（信標提示關、自動提交道具開、不因商人暫停；侵蝕等級不改）</label><input type="checkbox" id="cfg_opsi_tune_panel"></div>
+        <div class="form-row"><label>大世界打法（日常任務做完之後先做什麼）</label><select id="cfg_opsi_strategy">
+          <option value="auto">自動：先壓制海域解鎖商店，全開或月底改打座標與要塞（推薦）</option>
+          <option value="unlock">一律先壓制新海域</option>
+          <option value="rewards">一律先打隱秘/深淵座標與要塞</option>
+        </select></div>
         <div class="form-row"><label>行動力不足自動使用能源補給箱</label><input type="checkbox" id="cfg_opsi_ap_box"></div>
         <div class="form-row"><label>每種能源補給箱至少保留幾個</label><input type="number" id="cfg_opsi_ap_reserve" min="0" max="999"></div>
         <div class="form-row"><label>交黃幣完成日常任務（補給兌換/塞壬研究，每個約 1000 黃幣）</label><input type="checkbox" id="cfg_opsi_submit_coins"></div>
@@ -498,6 +500,9 @@
         <div class="form-row"><label>啟用軍部研究室</label><input type="checkbox" id="cfg_res_enabled"></div>
         <div class="form-row"><label>無前排理想項目時使用每日免費刷新</label><input type="checkbox" id="cfg_res_refresh"></div>
         <div class="form-row"><label>科研物資保留量（低於就不選，0＝不限制）</label><input type="number" id="cfg_res_coin_keep" min="0" step="1000"></div>
+        <div class="form-row"><label>科研要交的東西，存量低於多少就不選（0＝不限制）</label><input type="number" id="cfg_res_stock" min="0" step="50"></div>
+        <div class="form-row"><label>研究室被條件沒達成的科研占住時自動停掉（沒交過材料才停）</label><input type="checkbox" id="cfg_res_stop"></div>
+        <div class="form-row"><label>也選要另外達成條件的科研（例如通關 5 次，達成前會占住研究室）</label><input type="checkbox" id="cfg_res_condition"></div>
         <div class="muted" style="margin-top:6px;">
           ↕ 直接用滑鼠上下拖曳（或按 ▲▼）排定優先執行順序；取消勾選即排除不選（例如預設不消耗心智魔方）。
         </div>
@@ -635,7 +640,9 @@
             <div class="form-row"><label>啟用大世界四港裝備研發掃貨</label><input type="checkbox" id="cfg_opsi_shop_enabled"></div>
             <div class="form-row"><label>自動巡航四大藍港（紐約/利物浦/直布羅陀/聖彼得堡）</label><input type="checkbox" id="cfg_opsi_shop_all_ports"></div>
             <div class="form-row"><label>單一港口最多採購幾種（每種一次買到上限）</label><input type="number" id="cfg_opsi_shop_max" min="1" max="30"></div>
+            <div class="form-row"><label>黃幣先買能源補給箱，再換特別兌換憑證（能多壓制海域、解鎖更多商品）</label><input type="checkbox" id="cfg_opsi_shop_ap_first"></div>
             <div class="form-row"><label>掃貨時至少保留多少黃幣（作戰補給憑證）</label><input type="number" id="cfg_opsi_shop_keep" min="0" max="999999" step="1000"></div>
+            <div class="form-row"><label>每月初花 5000 石油換「戰役訊息記錄儀」並使用（解除海域移動限制，壓制快很多）</label><input type="checkbox" id="cfg_opsi_shop_campaign"></div>
             <div class="form-row"><label>用兌換券自動換「檔案座標記錄儀」（800 張，一次一個，打完檔案任務才換下一個）</label><input type="checkbox" id="cfg_opsi_shop_archive"></div>
             <div class="form-row"><label>額外自訂必買材料關鍵字 (逗號分隔)</label><input type="text" id="cfg_opsi_shop_custom" placeholder="例如：高能電池, 實驗合金"></div>
             <div class="muted" style="margin-top:8px;">
@@ -1046,9 +1053,16 @@ async function fetchStatus() {
       : '尚未執行';
 
     const sched = data.schedule || {};
-    document.getElementById('nextRunVal').textContent = sched.enabled && sched.next_run ? sched.next_run : '已停用';
-    document.getElementById('scheduleTimes').textContent = sched.daily_times && sched.daily_times.length
-      ? '每日排程：' + sched.daily_times.join('、') : '尚未設定排程時間';
+    const reading = sched.tasks === null;
+    document.getElementById('nextRunVal').textContent = sched.next_run
+      ? '下次 ' + sched.next_run.slice(5).replace('-', '/') : (reading ? '讀取中...' : '已停用');
+    document.getElementById('scheduleTimes').textContent = (sched.tasks || []).map(t => t.enabled
+      ? `${t.times.join('、')}：${t.tasks.join('、') || '自訂任務'}${[t.wake && '睡眠時會喚醒', t.sleep && '跑完會睡眠'].filter(Boolean).map((s, i, a) => (i ? '、' : '（') + s + (i === a.length - 1 ? '）' : '')).join('')}`
+      : `${t.times.join('、')}：已停用`).join('\n') || (reading ? '' : '還沒設定，請到「基礎與排程設定」');
+    const warn = document.getElementById('scheduleWarn');
+    warn.style.display = sched.legacy_enabled && !reading && !sched.next_run ? '' : 'none';
+    warn.textContent = '⚠ 舊的內建排程已經拿掉，請到「基礎與排程設定」按「套用排程」，不然不會自動執行。';
+    if (!reading && !scheduleDirty) renderSchedule(sched);
 
     document.getElementById('templateCount').textContent = (data.templates || []).length + ' 個';
     document.getElementById('ldDirLabel').textContent = data.ldplayer_dir || '';
@@ -1150,25 +1164,16 @@ async function loadConfig() {
   document.getElementById('cfg_auto_launch').checked = !!c.emulator.auto_launch;
   document.getElementById('cfg_auto_close_after_run').checked = !!c.emulator.auto_close_after_run;
   document.getElementById('cfg_auto_start_game').checked = !!c.emulator.auto_start_game;
+  document.getElementById('cfg_max_update_mb').value = c.emulator.max_update_mb ?? 2000;
+  document.getElementById('cfg_max_crash_restarts').value = c.emulator.max_crash_restarts ?? 3;
   document.getElementById('cfg_stop_on_dock_full').checked = !!c.runtime.stop_on_dock_full;
   document.getElementById('cfg_low_cpu_sleep_sec').value = c.runtime.low_cpu_sleep_sec ?? 1.5;
 
   // Schedule
-  document.getElementById('cfg_sched_enabled').checked = !!c.schedule.enabled;
-  document.getElementById('cfg_daily_times').value = (c.schedule.daily_times || []).join(', ');
-  document.getElementById('cfg_opsi_times').value = (c.schedule.opsi_times || []).join(', ');
-  document.getElementById('cfg_sched_raids').checked = !!c.schedule.run_daily_raids;
-  document.getElementById('cfg_sched_hard').checked = !!c.schedule.run_daily_hard;
-  document.getElementById('cfg_sched_routine').checked = !!c.schedule.run_daily_routine;
-  document.getElementById('cfg_sched_research').checked = !!c.schedule.run_research;
-  document.getElementById('cfg_sched_pvp').checked = !!c.schedule.run_pvp;
-  document.getElementById('cfg_sched_meta').checked = !!c.schedule.run_meta_assist;
-  document.getElementById('cfg_sched_event_shop').checked = !!c.schedule.run_event_shop;
-  document.getElementById('cfg_sched_opsi_shop').checked = c.schedule.run_opsi_shop !== false;
-  document.getElementById('cfg_sched_opsi').checked = !!c.schedule.run_opsi;
   const knownTasks = taskOrderMeta.map(x => x.id);
   taskOrderList = (c.schedule.task_order || []).filter(id => knownTasks.includes(id));
   knownTasks.forEach(id => { if (!taskOrderList.includes(id)) taskOrderList.push(id); });
+  savedTaskOrder = JSON.stringify(taskOrderList);
   renderTaskOrderSortable();
 
   // Daily Raids
@@ -1186,6 +1191,9 @@ async function loadConfig() {
   // OpSi
   document.getElementById('cfg_opsi_enabled').checked = !!c.opsi.enabled;
   document.getElementById('cfg_opsi_max_min').value = c.opsi.max_runtime_minutes ?? 45;
+  document.getElementById('cfg_opsi_strategy').value = c.opsi.strategy || 'auto';
+  document.getElementById('cfg_opsi_spread').checked = c.opsi.spread_over_month !== false;
+  document.getElementById('cfg_opsi_tune_panel').checked = c.opsi.tune_panel !== false;
   document.getElementById('cfg_opsi_ap_box').checked = !!c.opsi.auto_use_ap_box;
   document.getElementById('cfg_opsi_submit_coins').checked = c.opsi.submit_coin_missions === true;
   document.getElementById('cfg_opsi_ap_reserve').value = c.opsi.ap_box_min_reserve ?? 0;
@@ -1214,6 +1222,9 @@ async function loadConfig() {
   document.getElementById('cfg_res_enabled').checked = !!resCfg.enabled;
   document.getElementById('cfg_res_refresh').checked = !!resCfg.use_free_refresh;
   document.getElementById('cfg_res_coin_keep').value = resCfg.coin_min_reserve ?? 0;
+  document.getElementById('cfg_res_stock').value = resCfg.material_min_stock ?? 0;
+  document.getElementById('cfg_res_stop').checked = !!resCfg.stop_condition_projects;
+  document.getElementById('cfg_res_condition').checked = !!resCfg.allow_condition_projects;
   const knownIds = researchMeta.map(x => x.id);
   researchOrder = (resCfg.priority_order || []).filter(id => knownIds.includes(id));
   knownIds.forEach(id => { if (!researchOrder.includes(id)) researchOrder.push(id); });
@@ -1304,6 +1315,8 @@ async function loadConfig() {
   document.getElementById('cfg_opsi_shop_all_ports').checked = os.visit_all_four_ports !== false;
   document.getElementById('cfg_opsi_shop_max').value = os.max_purchases_per_port ?? 16;
   document.getElementById('cfg_opsi_shop_keep').value = os.coin_min_reserve ?? 0;
+  document.getElementById('cfg_opsi_shop_ap_first').checked = os.ap_box_first !== false;
+  document.getElementById('cfg_opsi_shop_campaign').checked = os.auto_buy_campaign_logger === true;
   document.getElementById('cfg_opsi_shop_archive').checked = os.auto_buy_archive_logger === true;
   document.getElementById('cfg_opsi_shop_custom').value = (os.custom_buy_keywords || []).join(', ');
   const osKnown = opsiShopMeta.map(x => x.id);
@@ -1311,6 +1324,67 @@ async function loadConfig() {
   osKnown.forEach(id => { if (!opsiShopOrder.includes(id)) opsiShopOrder.push(id); });
   opsiShopEnabled = new Set(os.enabled_items || opsiShopRecommended);
   renderOpsiShopSortable();
+}
+
+let scheduleDirty = false;
+let savedTaskOrder = '';
+let scheduleDrawn = '';
+function renderSchedule(sched) {
+  const rows = (sched.slots || []).map(slot => {
+    const now = (sched.tasks || []).find(t => t.name === slot.name);
+    return { name: slot.name, label: slot.label, enabled: !!(now && now.enabled), wake: !!(now && now.wake), sleep: !!(now && now.sleep),
+      times: now && now.times.length ? now.times : slot.times, tasks: now && now.task_ids.length ? now.task_ids : slot.tasks };
+  });
+  const key = JSON.stringify(rows);
+  if (key === scheduleDrawn || !taskOrderMeta.length) return;
+  scheduleDrawn = key;
+  const box = document.getElementById('scheduleSlots');
+  box.replaceChildren(...rows.map(row => {
+    const div = document.createElement('div');
+    div.className = 'sched-slot';
+    div.dataset.name = row.name;
+    div.style.marginBottom = '14px';
+    const line = (text, type, cls, value) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'form-row';
+      const label = document.createElement('label');
+      label.textContent = text;
+      const input = document.createElement('input');
+      input.type = type;
+      input.className = cls;
+      if (type === 'checkbox') input.checked = value; else input.value = value;
+      input.addEventListener('input', () => { scheduleDirty = true; });
+      wrap.append(label, input);
+      div.append(wrap);
+      return input;
+    };
+    line(`啟用「${row.label}」`, 'checkbox', 'sched-on', row.enabled);
+    line('時間（逗號分隔，例如 08:00, 12:00）', 'text', 'sched-times', row.times.join(', '));
+    line('電腦睡眠時喚醒來執行', 'checkbox', 'sched-wake', row.wake);
+    line('跑完讓電腦睡眠（有人在用就不睡）', 'checkbox', 'sched-sleep', row.sleep);
+    taskOrderMeta.forEach(t => { line('　' + t.label, 'checkbox', 'sched-task', row.tasks.includes(t.id)).dataset.id = t.id; });
+    return div;
+  }));
+}
+
+async function applySchedule() {
+  const schedules = [...document.querySelectorAll('.sched-slot')].map(div => ({
+    name: div.dataset.name,
+    enabled: div.querySelector('.sched-on').checked,
+    wake: div.querySelector('.sched-wake').checked,
+    sleep: div.querySelector('.sched-sleep').checked,
+    times: splitList(div.querySelector('.sched-times').value),
+    tasks: [...div.querySelectorAll('.sched-task')].filter(i => i.checked).map(i => i.dataset.id),
+  }));
+  if (!schedules.length) return true;
+  const msg = document.getElementById('scheduleMsg');
+  msg.textContent = '套用中...';
+  const res = await fetch('/api/schedule', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ schedules }) });
+  const out = await res.json();
+  msg.textContent = out.ok ? '✅ 已套用，關掉控制台也會照時間執行' : '❌ ' + out.error;
+  if (out.ok) { scheduleDirty = false; scheduleDrawn = ''; }
+  await fetchStatus();
+  return out.ok;
 }
 
 async function saveConfig() {
@@ -1323,24 +1397,14 @@ async function saveConfig() {
       auto_launch: document.getElementById('cfg_auto_launch').checked,
       auto_close_after_run: document.getElementById('cfg_auto_close_after_run').checked,
       auto_start_game: document.getElementById('cfg_auto_start_game').checked,
+      max_update_mb: parseInt(document.getElementById('cfg_max_update_mb').value || '0', 10),
+      max_crash_restarts: parseInt(document.getElementById('cfg_max_crash_restarts').value || '0', 10),
     },
     runtime: {
       stop_on_dock_full: document.getElementById('cfg_stop_on_dock_full').checked,
       low_cpu_sleep_sec: parseFloat(document.getElementById('cfg_low_cpu_sleep_sec').value || '1.5'),
     },
     schedule: {
-      enabled: document.getElementById('cfg_sched_enabled').checked,
-      daily_times: splitList(document.getElementById('cfg_daily_times').value),
-      opsi_times: splitList(document.getElementById('cfg_opsi_times').value),
-      run_daily_raids: document.getElementById('cfg_sched_raids').checked,
-      run_daily_hard: document.getElementById('cfg_sched_hard').checked,
-      run_daily_routine: document.getElementById('cfg_sched_routine').checked,
-      run_research: document.getElementById('cfg_sched_research').checked,
-      run_pvp: document.getElementById('cfg_sched_pvp').checked,
-      run_meta_assist: document.getElementById('cfg_sched_meta').checked,
-      run_event_shop: document.getElementById('cfg_sched_event_shop').checked,
-      run_opsi_shop: document.getElementById('cfg_sched_opsi_shop').checked,
-      run_opsi: document.getElementById('cfg_sched_opsi').checked,
       task_order: [...taskOrderList],
     },
     daily_raids: {
@@ -1398,6 +1462,9 @@ async function saveConfig() {
       disabled_types: [...researchDisabled],
       use_free_refresh: document.getElementById('cfg_res_refresh').checked,
       coin_min_reserve: parseInt(document.getElementById('cfg_res_coin_keep').value || '0', 10),
+      material_min_stock: parseInt(document.getElementById('cfg_res_stock').value || '0', 10),
+      stop_condition_projects: document.getElementById('cfg_res_stop').checked,
+      allow_condition_projects: document.getElementById('cfg_res_condition').checked,
     },
     pvp: {
       enabled: document.getElementById('cfg_pvp_enabled').checked,
@@ -1444,6 +1511,8 @@ async function saveConfig() {
       visit_all_four_ports: document.getElementById('cfg_opsi_shop_all_ports').checked,
       max_purchases_per_port: parseInt(document.getElementById('cfg_opsi_shop_max').value || '16', 10),
       coin_min_reserve: parseInt(document.getElementById('cfg_opsi_shop_keep').value || '0', 10),
+      ap_box_first: document.getElementById('cfg_opsi_shop_ap_first').checked,
+      auto_buy_campaign_logger: document.getElementById('cfg_opsi_shop_campaign').checked,
       auto_buy_archive_logger: document.getElementById('cfg_opsi_shop_archive').checked,
       custom_buy_keywords: splitList(document.getElementById('cfg_opsi_shop_custom').value),
       priority_order: [...opsiShopOrder],
@@ -1452,6 +1521,9 @@ async function saveConfig() {
     opsi: {
       enabled: document.getElementById('cfg_opsi_enabled').checked,
       max_runtime_minutes: parseInt(document.getElementById('cfg_opsi_max_min').value || '45', 10),
+      strategy: document.getElementById('cfg_opsi_strategy').value,
+      spread_over_month: document.getElementById('cfg_opsi_spread').checked,
+      tune_panel: document.getElementById('cfg_opsi_tune_panel').checked,
       auto_use_ap_box: document.getElementById('cfg_opsi_ap_box').checked,
       ap_box_min_reserve: parseInt(document.getElementById('cfg_opsi_ap_reserve').value || '0', 10),
       submit_coin_missions: document.getElementById('cfg_opsi_submit_coins').checked,
@@ -1479,7 +1551,15 @@ async function saveConfig() {
     body: JSON.stringify(patch)
   });
   const data = await res.json();
-  if (data.ok) { toast('所有設定與排序策略已儲存！'); fetchStatus(); }
+  if (data.ok) {
+    // 排程裡存的是排好順序的任務，順序改了也要一起更新
+    const order = JSON.stringify(taskOrderList);
+    if (scheduleDirty || order !== savedTaskOrder) {
+      if (!(await applySchedule())) { toast('設定已儲存，但排程沒有套用成功'); return; }
+      savedTaskOrder = order;
+    }
+    toast('所有設定與排序策略已儲存！'); fetchStatus();
+  }
   else { toast('儲存失敗：' + data.error); }
 }
 

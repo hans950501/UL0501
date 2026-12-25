@@ -31,6 +31,10 @@ class DeviceError(RuntimeError):
     """ADB 或模擬器通訊失敗異常."""
 
 
+class DeviceLostError(DeviceError):
+    """模擬器已關閉或 ADB 整個斷線；再試也沒有用，後面的任務都不能跑."""
+
+
 # 單次截圖的最多嘗試次數
 CAPTURE_ATTEMPTS = 6
 
@@ -154,6 +158,8 @@ class ADBDevice:
             try:
                 return self._capture_once()
             except DeviceError as exc:
+                if attempt >= 3 and self._is_gone():
+                    raise DeviceLostError("模擬器已關閉或斷線") from exc
                 if attempt == CAPTURE_ATTEMPTS:
                     raise
                 logger.warning("截圖失敗（第 %d/%d 次）：%s，稍後重試", attempt, CAPTURE_ATTEMPTS, exc)
@@ -161,6 +167,13 @@ class ADBDevice:
                 if self.serial and ":" in self.serial:
                     self._run_adb(["connect", self.serial], with_serial=False, timeout=10)
         raise DeviceError("截圖失敗")
+
+    def _is_gone(self) -> bool:
+        """裝置清單裡已經沒有這台模擬器；連清單都讀不到時不下結論."""
+        try:
+            return bool(self.serial) and all(dev != self.serial for dev, _ in self.list_devices())
+        except Exception:
+            return False
 
     def _capture_once(self) -> np.ndarray:
         self._check_stop()
@@ -298,6 +311,17 @@ class ADBDevice:
                 return line.strip()
         return ""
 
+    def is_app_running(self, package_name: str) -> bool | None:
+        """遊戲程序還在不在；問不到時回傳 None（不下結論）."""
+        try:
+            proc = self._run_adb(["shell", "pidof", package_name, "||", "echo", "gone"], timeout=10)
+        except DeviceError:
+            return None
+        out = proc.stdout.strip()
+        if proc.returncode != 0 or not out:
+            return None
+        return out != "gone"
+
     def resolve_launcher_activity(self, package_name: str) -> str | None:
         """透過 cmd package resolve-activity 查詢 App 主啟動 Activity（相容 Android 14 無 monkey 環境）."""
         proc = self._run_adb(
@@ -346,6 +370,13 @@ class ADBDevice:
             timeout=15,
         )
         return pkg
+
+    def restart_app(self, package_name: str) -> str:
+        """強制關閉遊戲再重新啟動（只用在卡在標題畫面時）."""
+        pkg = self.resolve_game_package(package_name)
+        self._run_adb(["shell", "am", "force-stop", pkg], timeout=15)
+        self.sleep(2.0)
+        return self.start_app(pkg)
 
     def save_screenshot(self, path: Path, image: np.ndarray | None = None) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)

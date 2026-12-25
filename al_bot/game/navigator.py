@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
 import time
@@ -14,11 +14,20 @@ import numpy as np
 from al_bot.config import LOGS_DIR
 from al_bot.device.adb import ADBDevice
 from al_bot.game.constants import KW, POS, ROI_REGIONS
-from al_bot.game.screen import BACKABLE_SCREENS, Screen, ScreenState, classify_screen, find_auto_summary_leave
+from al_bot.game.screen import (
+    BACKABLE_SCREENS,
+    Screen,
+    ScreenState,
+    classify_screen,
+    find_auto_summary_leave,
+    find_text,
+    read_maintenance_window,
+    read_update_size_mb,
+)
 from al_bot.logger import get_logger
 from al_bot.vision.matcher import MatchResult, ScreenVision
 from al_bot.vision.ocr import OCRBox, ROI
-from al_bot.vision.text_norm import text_matches
+from al_bot.vision.text_norm import normalize_text, text_matches
 
 logger = get_logger("navigator")
 
@@ -186,6 +195,13 @@ def is_oil_commission_confirm_dialog(
     return True
 
 
+def find_dorm_report_confirm(boxes: list[OCRBox]) -> OCRBox | None:
+    """進後宅時的經驗結算「指揮官不在的 06:38:18 裡得到了充分的休息！」；「確定」在右下角，不在一般彈窗的位置."""
+    if not any(text_matches(b.text, ("充分的休息", "的食物，獲得了")) and b.cx >= 700 and b.cy >= 420 for b in boxes):
+        return None
+    return next((b for b in boxes if b.norm_text == "确定" and b.cx >= 960 and b.cy >= 560), None)
+
+
 def detect_dialog_gem_danger(
     image: np.ndarray,
     boxes: list[OCRBox],
@@ -228,6 +244,22 @@ class NavigationError(RuntimeError):
     """畫面導航失敗或超時異常."""
 
 
+class AccountLoginRequiredError(NavigationError):
+    """遊戲帳號已登出，必須由玩家自己登入；程式不碰登入視窗."""
+
+
+class GameUpdateRequiredError(NavigationError):
+    """遊戲要下載更新，但超過玩家允許的大小或讀不到大小；不替玩家決定."""
+
+
+class GameCrashedError(RuntimeError):
+    """遊戲程序不見了（閃退）；由引擎重新開啟後再接著做."""
+
+
+class GameMaintenanceError(NavigationError):
+    """遊戲正在維護，現在進不去."""
+
+
 class DockFullError(RuntimeError):
     """偵測到船塢已滿，安全中止出擊."""
 
@@ -244,6 +276,7 @@ class GameNavigator:
         stop_on_dock_full: bool = True,
         save_error_screenshots: bool = True,
         low_cpu_sleep_sec: float = 1.5,
+        max_update_mb: float = 2000,
     ) -> None:
         self.device = device
         self.vision = vision
@@ -251,10 +284,26 @@ class GameNavigator:
         self.stop_on_dock_full = stop_on_dock_full
         self.save_error_screenshots = save_error_screenshots
         self.low_cpu_sleep_sec = max(0.5, low_cpu_sleep_sec)
+        self.max_update_mb = max_update_mb
         self.last_screenshot: np.ndarray | None = None
+        self._update_logged_at = 0.0
         self.reward_popups = 0  # 順手關掉的「獲得道具」窗數量，讓任務能如實回報領了幾次
 
+    _game_pkg = ""  # 進到遊戲後才開始留意閃退；空字串代表不檢查
+    _alive_checked_at = 0.0
+
+    def _raise_if_game_crashed(self) -> None:
+        """每 3 秒確認一次遊戲程序還在；連續兩次都不在才算閃退."""
+        if not self._game_pkg or time.time() - self._alive_checked_at < 3:
+            return
+        if self.device.is_app_running(self._game_pkg) is False:
+            self.device.sleep(1.0)
+            if self.device.is_app_running(self._game_pkg) is False:
+                raise GameCrashedError("遊戲閃退了")
+        self._alive_checked_at = time.time()
+
     def capture(self) -> np.ndarray:
+        self._raise_if_game_crashed()
         img = self.device.screenshot()
         self.last_screenshot = img
         return img
@@ -263,7 +312,10 @@ class GameNavigator:
         """截圖並判斷現在是哪個畫面（看懂畫面再行動的統一入口）."""
         img = self.capture()
         boxes = self.vision.ocr.scan(img)
-        return img, boxes, classify_screen(boxes)
+        state = classify_screen(boxes)
+        if state.screen is Screen.DESKTOP and self._game_pkg:
+            raise GameCrashedError("遊戲已關閉，回到了模擬器桌面")
+        return img, boxes, state
 
     def wait_for_screen(self, expected: Iterable[Screen], timeout: float = 8.0) -> ScreenState | None:
         """等到畫面變成預期的其中一種；途中遇到干擾彈窗會先處理。逾時回傳 None."""
@@ -306,11 +358,14 @@ class GameNavigator:
 
     def open_from_drawer(self, item: str | tuple[str, ...], expected: Iterable[Screen], *, label: str) -> bool:
         """母港左側快捷抽屜 -> 指定項目旁的『前往』-> 確認到達（比從出擊/生活區繞路少好幾步）."""
-        if not self.return_to_main():
-            return False
-        if self.tap_and_expect(POS["main_shortcut_tab"], {Screen.DRAWER}, label="展開左側快捷抽屜") is None:
+        # 從子頁退回來時抽屜常常還開著，直接用，不要關掉再打開
+        if not self.return_to_main(stop_at_drawer=True):
             return False
         _, boxes, state = self.look()
+        if state.screen is not Screen.DRAWER:
+            if self.tap_and_expect(POS["main_shortcut_tab"], {Screen.DRAWER}, label="展開左側快捷抽屜") is None:
+                return False
+            _, boxes, state = self.look()
         if state.screen is not Screen.DRAWER:
             return False
         title = self.vision.ocr.find_first(self.last_screenshot, item, roi=(20, 230, 260, 640), boxes=boxes)
@@ -463,6 +518,18 @@ class GameNavigator:
         scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
         return classify_screen(scanned).screen is Screen.MAIN
 
+    def _open_game_from_desktop(self, boxes: list[OCRBox]) -> None:
+        """在模擬器桌面只點「碧藍航線」圖示，找不到就等；執行到一半回到桌面代表遊戲關閉了."""
+        if self._game_pkg:
+            raise GameCrashedError("遊戲已關閉，回到了模擬器桌面")
+        icon = next((b for b in boxes if b.norm_text == normalize_text("碧藍航線")), None)
+        if icon is None:
+            logger.info("在模擬器桌面，還沒看到碧藍航線圖示，先等待")
+            return
+        logger.info("在模擬器桌面，點擊碧藍航線圖示啟動")
+        self.device.tap(icon.cx, max(40, icon.cy - 45), label="桌面啟動碧藍航線")
+        self.device.sleep(4.0)
+
     def handle_common_popups(
         self,
         image: np.ndarray,
@@ -477,6 +544,11 @@ class GameNavigator:
         """
         scanned = boxes if boxes is not None else self.vision.ocr.scan(image)
         state = classify_screen(scanned)
+
+        # 模擬器桌面到處是廣告圖示（「遊戲儲值」還會被當成付費視窗），這裡只准點碧藍航線
+        if state.screen is Screen.DESKTOP:
+            self._open_game_from_desktop(scanned)
+            return True
 
         # 0. 最高優先：全域零鑽石消耗防呆（絕不點擊任何消耗鑽石/擴建/儲值視窗的確定！）
         gem_reason = detect_dialog_gem_danger(image, scanned, self.vision)
@@ -526,12 +598,69 @@ class GameNavigator:
                     self.device.tap(889, 194, label="關閉機率說明紅X")
             return True
 
+        # 0b2. 後宅經驗結算：蓋住整個後宅，不按「確定」哪裡都去不了
+        dorm_ok = find_dorm_report_confirm(scanned)
+        if dorm_ok is not None:
+            logger.info("關閉後宅經驗結算")
+            self.device.tap(dorm_ok.cx, dorm_ok.cy, label="關閉後宅經驗結算")
+            return True
+
         # 0c. 戰鬥暫停彈窗（絕不卡死或亂點退出；點『繼續戰鬥』讓自動作戰跑完）
         if self.is_pause_dialog(image, scanned):
             resume = self.vision.ocr.find_first(image, ("繼續戰鬥",), boxes=scanned)
             if resume is not None:
                 logger.info("偵測到戰鬥暫停彈窗，自動點擊『繼續戰鬥』")
                 self.device.tap(resume.cx, resume.cy, label="繼續戰鬥")
+                self.device.sleep(1.0)
+                return True
+
+        # 0c2. 帳號已登出：不填帳密，也絕不點「遊客登入／註冊」，停下來請玩家自己登入
+        # （不存截圖：視窗可能已帶出玩家的手機號）
+        if state.screen is Screen.ACCOUNT_LOGIN:
+            raise AccountLoginRequiredError("遊戲帳號已登出，請先在模擬器手動登入遊戲，再重新執行")
+
+        # 0c3. 遊戲更新：只在玩家允許的大小內按確定，下載中只等待、不點畫面
+        if state.screen is Screen.UPDATE_PROMPT:
+            size = read_update_size_mb(scanned)
+            ok = find_confirm_button(scanned)
+            if size is None or ok is None or size > self.max_update_mb:
+                shown = "大小讀不到" if size is None else f"{size:.0f}MB"
+                raise GameUpdateRequiredError(
+                    f"遊戲需要更新（{shown}，自動下載上限 {self.max_update_mb:.0f}MB），請先手動更新，或調高上限後再執行"
+                )
+            logger.info("遊戲需要更新（%.0fMB），開始下載", size)
+            self.device.tap(ok.cx, ok.cy, label="更新遊戲-確定")
+            self.device.sleep(3.0)
+            return True
+        if state.screen is Screen.UPDATING:
+            now = time.time()
+            if now - self._update_logged_at >= 15:
+                self._update_logged_at = now
+                logger.info("遊戲更新中，等待完成：%s", state.evidence[0])
+            self.device.sleep(3.0)
+            return True
+
+        # 0c4. 維護公告：維護中就停下來說明；還沒開始或已經結束的公告關掉後照常進遊戲
+        if state.screen is Screen.MAINTENANCE:
+            window = read_maintenance_window(scanned)
+            now_tw = datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
+            if window is None:
+                raise GameMaintenanceError("遊戲正在維護，請等維護結束後再執行")
+            if window[0] <= now_tw < window[1]:
+                raise GameMaintenanceError(
+                    f"遊戲正在維護（{window[0]:%m/%d %H:%M}～{window[1]:%m/%d %H:%M}，台灣時間），請等維護結束後再執行"
+                )
+            logger.info("維護公告的時間不是現在，關閉後繼續")
+            self.device.tap(957, 163, label="關閉維護公告")
+            self.device.sleep(1.5)
+            return True
+
+        # 0c5. 每天第一次進編隊的「自律戰鬥注意事項」：只有「知道了」一個按鈕，按了才能出擊
+        if find_text(scanned, "自律戰鬥時可能", (340, 200, 940, 280)) is not None:
+            known = find_text(scanned, "知道了", (520, 480, 760, 570))
+            if known is not None:
+                logger.info("關閉自律戰鬥注意事項")
+                self.device.tap(known.cx, known.cy, label="自律戰鬥注意事項-知道了")
                 self.device.sleep(1.0)
                 return True
 
@@ -651,13 +780,23 @@ class GameNavigator:
         return False
 
     def ensure_game_ready(self, auto_start: bool = True, timeout_sec: int = 90) -> None:
-        """確保碧藍航線在前景且已進入可操作狀態（母港或大世界）."""
+        """確保碧藍航線在前景且已進入可操作狀態（母港或大世界），之後開始留意閃退."""
+        self._game_pkg = ""
+        # 沒有替玩家開遊戲時，設定的套件名稱不一定是實際在跑的那個，就不判斷閃退
+        pkg = self.device.start_app(self.package_name) if auto_start else ""
         if auto_start:
-            self.device.start_app(self.package_name)
             self.device.sleep(3.0)
+        self._wait_until_in_game(auto_start, timeout_sec, pkg)
+        self._game_pkg, self._alive_checked_at = pkg or "", time.time()
+
+    def _wait_until_in_game(self, auto_start: bool, timeout_sec: int, pkg: str) -> None:
 
         deadline = time.time() + timeout_sec
         unknown_streak = 0
+        update_progress: tuple[str, ...] | None = None
+        title_taps = back_taps = 0
+        last_back: ScreenState | None = None
+        restarted = False
         while time.time() < deadline:
             img = self.capture()
             if self.vision.is_screen_dark(img):
@@ -670,6 +809,20 @@ class GameNavigator:
                 boxes = self.vision.ocr.scan(img)
             state = classify_screen(boxes)
             logger.debug("啟動檢查：目前畫面 %s", state)
+            if state.screen in (Screen.UPDATE_PROMPT, Screen.UPDATING) and state.evidence != update_progress:
+                # 進度有在動就繼續等（更新後還要重新載入，多留一點時間）；停住不動才會逾時
+                update_progress = state.evidence
+                deadline = max(deadline, time.time() + max(timeout_sec, 180))
+            if state.screen is Screen.LOGIN:
+                title_taps += 1
+                if title_taps > 6 and auto_start and not restarted:
+                    # 遊戲開著時若伺服器改版，標題畫面怎麼點都進不去，重開才會跳出更新
+                    logger.warning("標題畫面點了 %d 次仍進不去，重新啟動遊戲一次", title_taps - 1)
+                    restarted = True
+                    self.device.restart_app(self.package_name)
+                    self.device.sleep(5.0)
+                    deadline = max(deadline, time.time() + timeout_sec)
+                    continue
             if self.is_main_page(img, boxes):
                 logger.info("已確認進入碧藍航線母港主頁")
                 return
@@ -702,19 +855,25 @@ class GameNavigator:
                 or self.is_battle_menu(img, boxes)
                 or self.vision.ocr.find_first(img, ("MAX:", "TASKLIST"), boxes=top_bar_boxes) is not None
             ):
+                back_taps = back_taps + 1 if state == last_back else 1
+                last_back = state
+                if back_taps > 3 and self.cancel_dialog(img, boxes):
+                    logger.warning("在%s點返回 %d 次都沒反應，改按取消關閉上層視窗", state, back_taps - 1)
+                    self.device.sleep(1.2)
+                    continue
                 logger.info("啟動時停留在%s，點擊左上角返回鍵回母港", state)
                 self.device.tap(*POS["top_back"], label="子頁面返回母港")
                 self.device.sleep(1.5)
                 continue
             if self._leave_overlay(img, boxes, state):
                 continue
-            # 若仍停留在雷電模擬器桌面，直接點擊「碧藍航線」圖示啟動
-            if self.vision.ocr.find_first(img, ("雷電商店", "搜索熱門遊戲", "System Apps"), boxes=boxes) is not None:
-                al_icon = self.vision.ocr.find_first(img, ("碧藍航線",), boxes=boxes)
-                if al_icon is not None:
-                    logger.info("偵測到仍在雷電桌面，直接點擊碧藍航線圖示啟動")
-                    self.device.tap(al_icon.cx, max(40, al_icon.cy - 45), label="桌面啟動碧藍航線")
-                    self.device.sleep(4.0)
+            # 認不出畫面時，先確定前景真的是遊戲才點；在桌面或別的 App 上亂點會點開廣告
+            if pkg:
+                front = self.device.get_foreground_package()
+                if front and pkg not in front:
+                    logger.info("前景不是碧藍航線，重新把遊戲叫到前面")
+                    self.device.start_app(self.package_name)
+                    self.device.sleep(3.0)
                     continue
             # 啟動初期可能停在標題動畫：先輕點下方安全區，連續幾次都認不出來就改按返回
             unknown_streak += 1
@@ -726,6 +885,10 @@ class GameNavigator:
             self.device.sleep(2.5)
 
         self.save_debug_screenshot("game_start_timeout")
+        if update_progress is not None:
+            raise NavigationError(f"遊戲更新沒有在時間內完成（最後進度：{update_progress[0]}）")
+        if title_taps > 6:
+            raise NavigationError("一直停在標題畫面，可能正在維護或網路異常，請先手動確認能進入遊戲")
         raise NavigationError(f"等待碧藍航線進入主頁超過 {timeout_sec} 秒")
 
     def ensure_auto_battle(self, boxes: list[OCRBox]) -> bool:
@@ -772,14 +935,14 @@ class GameNavigator:
             self.device.tap(*pos, label="關閉戰鬥結算")
             self.device.sleep(1.5)
             return True
-        if state.is_dialog and self.cancel_dialog(img, boxes):
+        if (state.is_dialog or state.screen is Screen.FILTER) and self.cancel_dialog(img, boxes):
             logger.info("為了返回母港，取消上層彈窗：%s", state)
             self.device.sleep(1.2)
             return True
         return False
 
-    def return_to_main(self, max_steps: int = 12) -> bool:
-        """從任意子頁面或大型作戰安全返回母港主頁."""
+    def return_to_main(self, max_steps: int = 12, *, stop_at_drawer: bool = False) -> bool:
+        """從任意子頁面或大型作戰安全返回母港主頁（stop_at_drawer：母港的快捷抽屜開著也算到了，不關掉它）."""
         state: ScreenState | None = None
         for step in range(max_steps):
             img = self.capture()
@@ -791,6 +954,8 @@ class GameNavigator:
             else:
                 boxes = self.vision.ocr.scan(img)
             state = classify_screen(boxes)
+            if stop_at_drawer and state.screen is Screen.DRAWER:
+                return True
             if self.is_main_page(img, boxes):
                 logger.debug("已回到母港主頁（耗時 %d 步）", step)
                 return True

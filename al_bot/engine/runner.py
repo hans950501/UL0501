@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from datetime import datetime
 import threading
 import time
@@ -11,10 +12,18 @@ import cv2
 import numpy as np
 
 from al_bot.config import ConfigManager, DEFAULT_TASK_ORDER
-from al_bot.device.adb import ADBDevice
+from al_bot.device.adb import ADBDevice, DeviceError, DeviceLostError
 from al_bot.device.ldplayer import LDPlayerController
 from al_bot.engine.instance_lock import InstanceBusyError, InstanceLock
-from al_bot.game.navigator import DockFullError, GameNavigator
+from al_bot.engine.keep_awake import set_keep_awake
+from al_bot.game.navigator import (
+    AccountLoginRequiredError,
+    DockFullError,
+    GameCrashedError,
+    GameMaintenanceError,
+    GameNavigator,
+    GameUpdateRequiredError,
+)
 from al_bot.game.tasks import (
     BaseTask,
     DailyHardTask,
@@ -24,11 +33,13 @@ from al_bot.game.tasks import (
     DockCleanupTask,
     EventShopTask,
     MetaAssistTask,
+    MissionClaimTask,
     OperationSirenTask,
     OpsiShopTask,
     ResearchTask,
     TaskResult,
 )
+from al_bot.game.tasks.base import seconds_to_daily_reset
 from al_bot.logger import get_logger
 from al_bot.vision.matcher import ScreenVision
 
@@ -45,7 +56,9 @@ TASK_REGISTRY: dict[str, type[BaseTask]] = {
     "dock_cleanup": DockCleanupTask,
     "opsi_shop": OpsiShopTask,
     "opsi": OperationSirenTask,
+    "mission_claim": MissionClaimTask,
 }
+CLAIM_BEFORE_RESET_SEC = 30 * 60  # 離換日不到這麼久時，每開始一項任務前都先把獎勵領掉
 
 
 def sort_tasks_by_order(tasks: list[str], custom_order: list[str] | None) -> list[str]:
@@ -75,6 +88,8 @@ class BotRunner:
         self.last_run_at: str = ""
         self.last_finish_at: str = ""
         self.last_error: str = ""
+        self.was_busy = False  # 上次執行因為另一個程式占用模擬器而沒跑
+        self._started_emulator = False  # 模擬器是這次執行才打開的
         self.last_results: list[dict[str, Any]] = []
         self._vision: ScreenVision | None = None
         self._last_preview_img: np.ndarray | None = None
@@ -180,6 +195,16 @@ class BotRunner:
         self.state = "stopping"
         return True
 
+    def other_running_emulators(self) -> list[str]:
+        """本工具以外、還在執行的雷電實例名稱（例如別的遊戲的自動化正在用）."""
+        mine = int(self.cfg_mgr.data.get("emulator", {}).get("instance_index", 0))
+        return [i.name for i in self._build_ldplayer().list_instances() if i.index != mine and i.in_android]
+
+    def close_emulator_if_started(self) -> None:
+        """關掉這次執行才打開的模擬器；玩家本來就開著的不動."""
+        if self._started_emulator:
+            self._build_ldplayer().quit(int(self.cfg_mgr.data.get("emulator", {}).get("instance_index", 0)))
+
     def _normalize_task_names(self, task_names: list[str] | None) -> list[str]:
         custom_order = self.cfg_mgr.data.get("schedule", {}).get("task_order")
         if not task_names or "all" in task_names:
@@ -202,9 +227,52 @@ class BotRunner:
         # 去重保持順序
         return list(dict.fromkeys(expanded))
 
+    def _recover_from_crash(
+        self, exc: Exception, ld: LDPlayerController, nav: GameNavigator, emu_cfg: dict[str, Any], used: int
+    ) -> int:
+        """
+        模擬器或遊戲閃退後重新開啟並回到遊戲，回傳累計重開次數；超過上限就把原本的錯誤丟出去。
+        帳號登出、維護中、要更新等狀況照樣停下來，不會硬重開。
+        """
+        limit = max(0, int(emu_cfg.get("max_crash_restarts", 3)))
+        index = int(emu_cfg.get("instance_index", 0))
+        while True:
+            if self._stop_event.is_set():
+                raise InterruptedError("收到使用者停止指令")
+            if used >= limit or (isinstance(exc, DeviceLostError) and not emu_cfg.get("auto_launch", True)):
+                raise exc
+            used += 1
+            resume, self.current_task = self.current_task, "閃退後重新開啟"
+            logger.warning("%s，自動重新開啟（第 %d/%d 次），之後接著做【%s】", exc, used, limit, resume)
+            try:
+                nav.device.sleep(5.0)  # 剛關閉時雷電的狀態還沒更新
+                if emu_cfg.get("auto_launch", True):
+                    ld.ensure_running(index, timeout_sec=int(emu_cfg.get("boot_timeout_sec", 120)))
+                self._reconnect(nav.device)
+                nav.ensure_game_ready(auto_start=True, timeout_sec=180)
+                self.current_task = resume
+                return used
+            except (DeviceLostError, GameCrashedError) as again:
+                self.current_task = resume
+                exc = again
+
+    @staticmethod
+    def _reconnect(device: ADBDevice, timeout_sec: int = 90) -> None:
+        """模擬器剛開機時 ADB 要過一會才連得上."""
+        deadline = time.time() + timeout_sec
+        while True:
+            try:
+                device.connect()
+                return
+            except DeviceError:
+                if time.time() >= deadline:
+                    raise
+                device.sleep(3.0)
+
     def _run_worker(self, task_names: list[str], trigger: str) -> list[TaskResult]:
         self.last_run_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self.last_results = []
+        self.was_busy = self._started_emulator = False
         results: list[TaskResult] = []
         cfg = self.cfg_mgr.load()
         emu_cfg = cfg.get("emulator", {})
@@ -218,6 +286,8 @@ class BotRunner:
         try:
             # 必須在碰模擬器之前取得：排程與桌面版曾同時操作同一台而互相搶畫面
             lock.acquire()
+            set_keep_awake(True)
+            self._started_emulator = not ld.is_running(instance_idx)
             logger.info("=== 開始代打批次（觸發方式：%s，任務：%s）===", trigger, ", ".join(task_names))
             self.current_task = "準備雷電模擬器"
 
@@ -238,6 +308,7 @@ class BotRunner:
                 stop_on_dock_full=bool(rt_cfg.get("stop_on_dock_full", True)),
                 save_error_screenshots=bool(rt_cfg.get("save_error_screenshots", True)),
                 low_cpu_sleep_sec=float(rt_cfg.get("low_cpu_sleep_sec", 1.5)),
+                max_update_mb=float(emu_cfg.get("max_update_mb", 2000)),
             )
             nav.ensure_game_ready(auto_start=bool(emu_cfg.get("auto_start_game", True)))
             started_successfully = True
@@ -246,14 +317,25 @@ class BotRunner:
             dock_mode = str(dock_cfg.get("mode", "auto_clean")).lower()
             max_cleanups = max(1, int(dock_cfg.get("max_cleanups_per_run", 3)))
             cleanups_done = 0
+            crash_restarts = 0
 
             # 當 mode == auto_clean 時，即使 runtime.stop_on_dock_full 為 false 也讓 navigator 拋出 DockFullError 交由引擎整理
             if dock_mode == "auto_clean":
                 nav.stop_on_dock_full = True
 
-            for t_key in task_names:
+            routine_cfg = cfg.get("daily_routine", {})
+            can_claim = bool(routine_cfg.get("enabled", True) and routine_cfg.get("missions", True))
+            unclaimed = False  # 上次領獎之後又做了別的任務，可能有新達成的獎勵
+            queue = deque(task_names)
+            while queue or (can_claim and unclaimed):
                 if self._stop_event.is_set():
                     raise InterruptedError("收到使用者停止指令")
+                # 收菜時領過一次，之後副本、演習、大世界達成的要再領：打大世界前、快換日時、全部做完時
+                claim_now = can_claim and unclaimed and (
+                    not queue or queue[0] == "opsi" or seconds_to_daily_reset() < CLAIM_BEFORE_RESET_SEC
+                )
+                t_key = "mission_claim" if claim_now else queue.popleft()
+                unclaimed = t_key not in ("mission_claim", "daily_routine")
                 task_cls = TASK_REGISTRY[t_key]
 
                 while True:
@@ -266,6 +348,8 @@ class BotRunner:
                         logger.info("任務【%s】結束（耗時 %d 秒）：%s", res.name, elapsed, res.summary)
                         results.append(res)
                         self.last_results = [r.to_dict() for r in results]
+                        if res.details.get("paused_for_reset"):
+                            queue.appendleft(t_key)
                         break
                     except DockFullError as exc:
                         if dock_mode == "auto_clean" and t_key != "dock_cleanup" and cleanups_done < max_cleanups:
@@ -292,8 +376,14 @@ class BotRunner:
                         results.append(res)
                         self.last_results = [r.to_dict() for r in results]
                         break
-                    except InterruptedError:
-                        raise
+                    except (DeviceLostError, GameCrashedError) as exc:
+                        crash_restarts = self._recover_from_crash(exc, ld, nav, emu_cfg, crash_restarts)
+                        continue
+                    except (
+                        InterruptedError, AccountLoginRequiredError, GameUpdateRequiredError,
+                        GameMaintenanceError,
+                    ):
+                        raise  # 後面的任務都跑不了；登入視窗也不能存截圖（可能含手機號）
                     except Exception as exc:
                         # 單一任務出錯不拖垮整批：記下失敗、回母港後繼續下一項
                         logger.exception("任務【%s】發生異常，回母港後繼續下一項：%s", task.display_name, exc)
@@ -306,6 +396,7 @@ class BotRunner:
             self.state = "idle"
             logger.info("=== 本次代打批次全部完成 ===")
         except InstanceBusyError as exc:
+            self.was_busy = True
             self.state = "idle"
             self.last_error = str(exc)
             logger.warning("%s", exc)
@@ -313,6 +404,10 @@ class BotRunner:
             self.state = "idle"
             self.last_error = str(exc)
             logger.warning("任務已手動中止：%s", exc)
+        except (DeviceLostError, GameCrashedError) as exc:
+            self.state = "error"
+            self.last_error = f"{exc}，沒有再自動重開，已停止這次執行"
+            logger.error("%s", self.last_error)
         except Exception as exc:
             self.state = "error"
             self.last_error = str(exc)
@@ -325,6 +420,7 @@ class BotRunner:
                     ld.quit(instance_idx)
                 except Exception as exc:
                     logger.warning("自動關閉雷電模擬器失敗：%s", exc)
+            set_keep_awake(False)
             lock.release()
         return results
 

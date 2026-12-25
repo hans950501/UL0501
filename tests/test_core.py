@@ -7,7 +7,10 @@ import json
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.request import urlopen
 
 import cv2
@@ -17,7 +20,6 @@ from al_bot.config import ConfigManager
 from al_bot.device.adb import ADBDevice
 from al_bot.device.ldplayer import LDPlayerController
 from al_bot.engine.runner import BotRunner, sort_tasks_by_order
-from al_bot.engine.scheduler import DailyScheduler
 from al_bot.game.navigator import (
     DockFullError,
     GameNavigator,
@@ -1074,10 +1076,7 @@ class TestCoreModules(unittest.TestCase):
         # 排程順序：時效性（daily_routine -> research -> event_shop -> opsi_shop）必須早於 daily_raids / opsi
         with tempfile.TemporaryDirectory() as tmp:
             mgr = ConfigManager(Path(tmp) / "config.yaml")
-            mgr.update({"schedule": {"run_event_shop": True, "opsi_times": ["20:00"]}})
-            runner = BotRunner(mgr)
-            sched = DailyScheduler(mgr, runner)
-            order = sched.compute_tasks_for_slot("20:00")
+            order = BotRunner(mgr)._normalize_task_names(["all"])
             self.assertEqual(order[:4], ["daily_routine", "research", "event_shop", "opsi_shop"])
             self.assertLess(order.index("opsi_shop"), order.index("daily_raids"))
             self.assertLess(order.index("daily_raids"), order.index("opsi"))
@@ -1087,16 +1086,13 @@ class TestCoreModules(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             mgr = ConfigManager(Path(tmp) / "config.yaml")
             custom = ["event_shop", "pvp", "daily_routine"]
-            mgr.update({"schedule": {"task_order": custom, "run_event_shop": True, "opsi_times": ["20:00"]}})
+            mgr.update({"schedule": {"task_order": custom}})
             runner = BotRunner(mgr)
             resolved = runner._normalize_task_names(["all"])
             self.assertEqual(resolved[:3], ["event_shop", "pvp", "daily_routine"])
             self.assertIn("research", resolved)
             self.assertIn("opsi", resolved)
 
-            sched = DailyScheduler(mgr, runner)
-            slot_tasks = sched.compute_tasks_for_slot("20:00")
-            self.assertEqual(slot_tasks[:3], ["event_shop", "pvp", "daily_routine"])
             self.assertEqual(sort_tasks_by_order(["opsi", "research"], ["research", "opsi"]), ["research", "opsi"])
 
     def test_academy_collect_via_shortcut_drawer(self) -> None:
@@ -1145,7 +1141,8 @@ class TestCoreModules(unittest.TestCase):
         nav.return_to_main = lambda max_steps=12: True  # type: ignore[method-assign]
         res = DailyRoutineTask(nav, {"daily_routine": {"academy_collect": True}})._run_academy_collect()
         self.assertEqual(res, "海軍食堂沒領到(3600，可能已達持有上限)、合作社+324、大講堂已點(沒讀到待領數字)")
-        self.assertIn("關閉快捷抽屜", [lbl for _, _, lbl in dev.taps])
+        # 抽屜留給接下來的委託直接用；要回母港的步驟由 return_to_main 關閉
+        self.assertNotIn("關閉快捷抽屜", [lbl for _, _, lbl in dev.taps])
 
     def test_daily_routine_retries_once_and_reports_failed_steps(self) -> None:
         from al_bot.game.tasks.daily_routine import DailyRoutineTask
@@ -1286,36 +1283,116 @@ class TestCoreModules(unittest.TestCase):
             assert matched is not None
             self.assertEqual((matched.cx, matched.cy), (340, 225))
 
-    def test_scheduler_next_run_and_slots(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            mgr = ConfigManager(Path(tmp) / "config.yaml")
-            mgr.update(
-                {
-                    "schedule": {
-                        "enabled": True,
-                        "daily_times": ["00:20", "12:30", "20:00"],
-                        "opsi_times": ["00:20", "20:00"],
-                    }
-                }
-            )
-            runner = BotRunner(mgr)
-            sched = DailyScheduler(mgr, runner)
+    def test_windows_schedule_is_shown_from_task_xml(self) -> None:
+        """使用者開了 Windows 排程，控制台卻只看內建排程而顯示「已停用」."""
+        from al_bot.engine.windows_tasks import next_run, parse_task_xml
 
-            info = sched.get_next_run_info(now=datetime(2026, 12, 20, 10, 0, 0))
-            self.assertEqual(info["next_run"], "2026-12-20 12:30")
-            slots_1230 = sched.compute_tasks_for_slot("12:30")
-            self.assertIn("research", slots_1230)
-            self.assertIn("daily_hard", slots_1230)
-            self.assertIn("pvp", slots_1230)
-            self.assertNotIn("opsi", slots_1230)
-            self.assertIn("opsi", sched.compute_tasks_for_slot("20:00"))
+        xml = (
+            '<?xml version="1.0" encoding="UTF-16"?>\n<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">'
+            "<Settings>{off}<WakeToRun>true</WakeToRun></Settings><Triggers>"
+            "<CalendarTrigger><StartBoundary>2026-12-24T12:00:00+08:00</StartBoundary><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>"
+            "<CalendarTrigger><StartBoundary>2026-12-24T08:00:00+08:00</StartBoundary><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>"
+            "</Triggers><Actions><Exec><Command>x.exe</Command><Arguments>--run daily_routine research</Arguments></Exec></Actions></Task>"
+        )
+        on = parse_task_xml("AzurLaneAutoDaily", xml.format(off=""))
+        self.assertEqual(
+            on,
+            {"name": "AzurLaneAutoDaily", "enabled": True, "times": ["08:00", "12:00"],
+             "tasks": ["每日例行收菜", "軍部科研室"], "task_ids": ["daily_routine", "research"], "wake": True, "sleep": False},
+        )
+        off = parse_task_xml("x", xml.format(off="<Enabled>false</Enabled>"))
+        self.assertFalse(off["enabled"])
+        self.assertEqual(next_run([on, off], datetime(2026, 12, 24, 9, 0)), "2026-12-24 12:00")
+        self.assertEqual(next_run([on], datetime(2026, 12, 24, 23, 0)), "2026-12-25 08:00")
+        self.assertIsNone(next_run([off], datetime(2026, 12, 24, 9, 0)))
+        self.assertIsNone(parse_task_xml("x", "錯誤: 找不到檔案"))
+
+    def test_schedule_from_console_is_checked_before_touching_windows(self) -> None:
+        from al_bot.engine import windows_tasks as wt
+
+        day = {"name": "AzurLaneAutoDaily", "enabled": True, "times": ["12:00", "8:00"], "tasks": ["research", "daily_routine"], "wake": True}
+        self.assertEqual(
+            wt.check_schedule(day),
+            {"name": "AzurLaneAutoDaily", "enabled": True, "times": ["08:00", "12:00"],
+             "tasks": ["daily_routine", "research"], "wake": True, "sleep": False},
+        )
+        self.assertEqual(wt.check_schedule(day, ["research"])["tasks"], ["research", "daily_routine"])
+        every = {**day, "tasks": list(wt.DEFAULT_TASK_ORDER)}
+        self.assertEqual(wt.check_schedule(every)["tasks"], ["all"])
+        bad = ({"times": ["25:00"]}, {"times": ["08:00 & calc"]}, {"times": []}, {"tasks": ["x; calc"]}, {"name": "別人的排程"})
+        with patch.object(wt.subprocess, "run") as run:
+            for change in bad:
+                with self.assertRaises(ValueError):
+                    wt.apply_schedules([day, {**day, **change}])
+            run.assert_not_called()
+
+        night = {"name": "AzurLaneAutoNight", "enabled": False, "times": ["22:00"], "tasks": [], "wake": False}
+        done = SimpleNamespace(returncode=0, stdout="", stderr="")
+        with patch.object(wt.sys, "platform", "win32"), patch.object(
+            wt, "read_windows_tasks", return_value=[{"name": "AzurLaneAutoNight"}]
+        ), patch.object(wt.subprocess, "run", return_value=done) as run:
+            wt.apply_schedules([{**day, "sleep": True}, night])
+        register, disable = (c.args[0] for c in run.call_args_list)
+        self.assertEqual(
+            register[-8:],
+            ["-Times", "08:00,12:00", "-Tasks", "daily_routine research", "-TaskName", "AzurLaneAutoDaily", "-Wake", "-SleepAfter"],
+        )
+        self.assertEqual(disable, ["schtasks", "/change", "/tn", "AzurLaneAutoNight", "/disable"])
+
+    def test_sleep_after_run_only_when_nobody_needs_the_computer(self) -> None:
+        from al_bot.engine import auto_sleep
+
+        def run(ticks, *, busy=False, others=(), cancel=False):
+            closed: list[bool] = []
+            runner = SimpleNamespace(
+                was_busy=busy, other_running_emulators=lambda: list(others), close_emulator_if_started=lambda: closed.append(True)
+            )
+            left = list(ticks)
+            with patch.object(auto_sleep, "last_input_tick", lambda: left.pop(0)), patch.object(
+                auto_sleep, "ask_to_cancel", lambda: cancel
+            ), patch.object(auto_sleep, "suspend", return_value=True) as suspend:
+                slept = auto_sleep.sleep_when_unattended(runner, 5)
+            self.assertEqual((suspend.called, bool(closed)), (slept, slept))
+            return slept
+
+        self.assertTrue(run([5, 5]))
+        self.assertFalse(run([9]))  # 執行期間動過滑鼠
+        self.assertFalse(run([5, 9]))  # 倒數時動了滑鼠
+        self.assertFalse(run([5, 5], cancel=True))
+        self.assertFalse(run([5, 5], others=["LDPlayer-2"]))
+        self.assertFalse(run([5, 5], busy=True))
+        self.assertFalse(auto_sleep.sleep_when_unattended(SimpleNamespace(), None))
+
+    def test_log_rotation_survives_another_process_holding_the_file(self) -> None:
+        """控制台開著時，排程跑過半夜 12 點，之後的日誌全部寫不進檔案."""
+        import logging
+        from logging.handlers import TimedRotatingFileHandler
+
+        from al_bot.logger import rotate_log
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "al_bot.log"
+            handler = TimedRotatingFileHandler(str(path), when="midnight", backupCount=14, encoding="utf-8")
+            handler.rotator = rotate_log
+            other = path.open("a", encoding="utf-8")
+            try:
+                handler.emit(logging.makeLogRecord({"msg": "昨天"}))
+                handler.rolloverAt = int(time.time())
+                handler.emit(logging.makeLogRecord({"msg": "今天"}))
+                other.write("控制台\n")
+                other.flush()
+                self.assertEqual(path.read_text(encoding="utf-8").split(), ["今天", "控制台"])
+                old = [p for p in Path(tmp).iterdir() if p != path]
+                self.assertEqual([p.read_text(encoding="utf-8").strip() for p in old], ["昨天"])
+            finally:
+                other.close()
+                handler.close()
 
     def test_web_server_api_smoke(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             mgr = ConfigManager(Path(tmp) / "config.yaml")
             runner = BotRunner(mgr)
-            sched = DailyScheduler(mgr, runner)
-            server = start_web_server(mgr, runner, sched, host="127.0.0.1", port=0)
+            server = start_web_server(mgr, runner, host="127.0.0.1", port=0)
             port = server.server_address[1]
             t = threading.Thread(target=server.serve_forever, daemon=True)
             t.start()
