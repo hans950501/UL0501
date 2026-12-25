@@ -466,6 +466,14 @@ def choose_guild_card(
     return best[1] if best else None
 
 
+def commission_key(title: str, duration: str) -> str:
+    """認同一張委託用的代號：名稱（不含結尾的等級）＋任務時長.
+
+    等級的羅馬數字每次讀到的常不一樣（Ⅲ 讀成 IⅢ、III 讀成 I），拿來比對會以為委託不見了。
+    """
+    return f"{re.sub(r'[\sIVXl1|Ⅰ-Ⅻⅰ-ⅻ]+$', '', title) or title}|{duration}"
+
+
 @dataclass(frozen=True)
 class CommissionChoice:
     """委託列表上一張可派遣的卡片；page 是從頂端往下捲動的次數."""
@@ -492,6 +500,8 @@ class DailyRoutineTask(BaseTask):
 
     task_id = "daily_routine"
     display_name = "每日例行收菜"
+
+    _commission_detail = False  # 有沒有哪張委託的詳情還展開著
 
     def run(self) -> TaskResult:
         cfg: dict[str, Any] = self.config.get("daily_routine", {})
@@ -627,7 +637,7 @@ class DailyRoutineTask(BaseTask):
                 dispatched += 1
                 fresh = False
             else:
-                failed.add(choice.key)
+                failed.add(f"{choice.key}|{choice.score}")
                 logger.warning("委託「%s」沒有派成功，改試下一個", choice.title)
                 if not self._open_commission_page():
                     break
@@ -637,6 +647,7 @@ class DailyRoutineTask(BaseTask):
     def _open_commission_page(self) -> bool:
         """優先用快捷抽屜直達委託頁，失敗才走出擊選單."""
         self._commission_tab, self._commission_scrolled = None, 0  # 重新進頁面時清單在最上面
+        self._commission_detail = False
         arrived = {Screen.COMMISSION, Screen.COMMISSION_RESULT, Screen.REWARD}
         # 有完成的委託時，第一次點入口只會跳結算並留在抽屜，要結算完再進一次
         for _ in range(3):
@@ -687,6 +698,11 @@ class DailyRoutineTask(BaseTask):
 
     def _select_commission_tab(self, urgent: bool) -> bool:
         """切到「緊急 / 每日」頁籤；已經在那一頁就不再點，往下捲過才捲回最上方."""
+        if self._commission_detail:
+            # 派完會停在那張委託的詳情、看不到其他委託；重按同一個頁籤關不掉，要先切到另一個
+            self._commission_detail = False
+            if self._commission_tab == urgent and not self._select_commission_tab(not urgent):
+                return False
         if self._commission_tab == urgent:
             if self._commission_scrolled:
                 self._scroll_commissions(up=True)
@@ -739,8 +755,9 @@ class DailyRoutineTask(BaseTask):
             for page in range(3):
                 choices, all_keys = self._scan_commission_cards(rules, urgent, page)
                 for c in choices:
-                    if c.key not in failed:
-                        found.setdefault(c.key, c)
+                    known = f"{c.key}|{c.score}"  # 同名同時長但獎勵不同的是不同委託
+                    if known not in failed:
+                        found.setdefault(known, c)
                 if not all_keys - seen:
                     break  # 捲到底了
                 seen |= all_keys
@@ -774,7 +791,7 @@ class DailyRoutineTask(BaseTask):
                 continue
             score, is_major = score_commission_card(text, is_urgent=urgent, rules=rules)
             choices.append(
-                CommissionChoice(title, f"{title}|{time_box.text}", urgent, page, time_box.cx, time_box.cy, score, is_major)
+                CommissionChoice(title, commission_key(title, time_box.text), urgent, page, time_box.cx, time_box.cy, score, is_major)
             )
         return choices, keys
 
@@ -785,13 +802,16 @@ class DailyRoutineTask(BaseTask):
         target = None
         for page in range(4):  # 派出其他委託後順序會變，不能只看當初那一頁
             cards, _ = self._scan_commission_cards(rules, choice.urgent, page)
-            target = next((c for c in cards if c.key == choice.key), None)
+            # 獎勵也一樣才是同一張（只差等級的同名委託時長常常相同）；標題一模一樣的優先
+            same = [c for c in cards if c.key == choice.key and c.score == choice.score]
+            target = next((c for c in same if c.title == choice.title), same[0] if same else None)
             if target is not None:
                 break
             self._scroll_commissions(up=False)
         if target is None:
-            logger.info("列表上找不到「%s」了", choice.title)
+            logger.info("列表上找不到「%s」了，最後看到：%s", choice.title, "、".join(c.title for c in cards) or "沒有可派的")
             return False
+        self._commission_detail = True
         self.device.tap(target.cx, target.cy, label=f"展開委託-{target.title}")
         self.device.sleep(1.3)
 

@@ -469,8 +469,42 @@ class LiveLayoutTests(unittest.TestCase):
             task.nav = SimpleNamespace(look=lambda b=boxes: (None, b, SimpleNamespace(screen=Screen.COMMISSION)))
             seen.append(task._scan_commission_cards({}, True, 0)[0])
         self.assertEqual([c.key for c in seen[0]], [c.key for c in seen[1]])
-        self.assertEqual({c.key for c in seen[0]}, {"大型油田開發Ⅲ|08:00:00"})
+        self.assertEqual({c.key for c in seen[0]}, {"大型油田開發|08:00:00"})
         self.assertEqual([c.cx for c in seen[0]], [537, 538])  # 點卡片中間，不是點左側倒數
+
+    def test_next_commission_is_found_after_one_was_dispatched(self) -> None:
+        """實機：派完停在那張的詳情，重按同一個頁籤關不掉，每派成功一個下一個就找不到."""
+        from types import SimpleNamespace
+
+        from al_bot.game.tasks.daily_routine import CommissionChoice, DailyRoutineTask
+
+        head = "委託@148,28|可派出艦隊@969,27|每日@50,179|緊急@51,272|"
+        detail = head + "I Lv.40@214,77|MISSION@567,104|日常資源開發V@561,122|進行中@405,168|00:59:59@535,169|ADVICE@946,377"
+        # 同樣 1 小時、只差等級：V 獎勵較多；目標 Ⅲ 這次讀成 IⅢ
+        listing = head + (
+            "I Lv.40@214,252|MISSION@566,280|日常資源開發V@518,297|OIL@882,322|01:00:00@536,344|180@694,353|70~100@785,353|"
+            "I Lv.15@214,398|MISSION@565,425|日常資源開發IⅢ@518,443|OIL@882,468|01:00:00@536,489|180@694,499|60~90@786,499"
+        )
+        view = {"tab": 179, "detail": True}
+        taps: list[tuple[int, int]] = []
+
+        def tap(x, y, label=""):
+            taps.append((x, y))
+            if x < 110:
+                view["detail"] = view["detail"] and view["tab"] == y
+                view["tab"] = y
+
+        def look():
+            page = detail if view["detail"] else listing if view["tab"] == 179 else head
+            return None, parse(page.strip("|")), SimpleNamespace(screen=Screen.COMMISSION)
+
+        task = DailyRoutineTask.__new__(DailyRoutineTask)
+        task.nav = SimpleNamespace(look=look)
+        task.device = SimpleNamespace(tap=tap, sleep=lambda _s: None, swipe=lambda *a, **k: None)
+        task._commission_tab, task._commission_scrolled, task._commission_detail = False, 0, True
+        wanted = CommissionChoice("日常資源開發Ⅲ", "日常資源開發|01:00:00", False, 0, 536, 489, 1090, False)
+        task._dispatch_commission(wanted, {}, 1)
+        self.assertEqual(taps[:3], [(51, 272), (50, 179), (536, 489)])
 
     def test_supply_shop_respects_empty_list_and_reads_prices(self) -> None:
         from al_bot.game.tasks.event_shop import read_item_price, read_shop_coins, should_buy_event_item

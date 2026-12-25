@@ -333,6 +333,7 @@ class ResearchTask(BaseTask):
         # 返回 5 張科研卡片列表
         self.device.tap(*POS["top_back"], label="返回軍部科研室")
         self.device.sleep(1.2)
+        self.nav.wait_for_screen({Screen.RESEARCH}, timeout=6.0)  # 切換動畫有時超過 1 秒，太早看會認不出來
         return claimed, is_full
 
     def _scan_candidates(self) -> list[ResearchCandidate]:
