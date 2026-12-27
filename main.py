@@ -121,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         results = runner.run_sync(args.run, trigger="命令列無頭執行")
         if args.sleep_after:
             sleep_when_unattended(runner, input_before)
-        ok = all(r.success for r in results) if results else not runner.last_error
+        ok = not runner.last_error and all(r.success for r in results)
         return 0 if ok else 1
 
     # 模式 2：輕量本機 Web 控制台

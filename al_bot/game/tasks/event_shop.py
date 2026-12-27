@@ -112,6 +112,7 @@ class EventShopTask(BaseTask):
             return TaskResult(self.display_name, False, "無法進入普通補給商店（軍火商店）")
 
         bought = 0
+        short_of_coins = False
         for scroll in range(3):
             if bought >= max_buys:
                 break
@@ -153,14 +154,16 @@ class EventShopTask(BaseTask):
                     continue
 
                 keep = int(cfg.get("coin_min_reserve", 0))
-                if keep:
-                    coins, price = read_shop_coins(boxes), read_item_price(boxes, b.cx, b.cy)
-                    if coins is None or price is None or coins - spent - price < keep:
-                        logger.info("買了會低於物資保留量 %d（餘額 %s、標價 %s），略過：%s", keep, coins, price, b.text)
+                coins, price = read_shop_coins(boxes), read_item_price(boxes, b.cx, b.cy)
+                if coins is None or price is None:
+                    if keep:
+                        logger.info("讀不到物資餘額或標價，無法確認保留量 %d，略過：%s", keep, b.text)
                         continue
-                    pending = price
-                else:
-                    pending = 0
+                elif coins - spent - price < keep:
+                    logger.info("物資不夠（餘額 %d、標價 %d、保留 %d），略過：%s", coins - spent, price, keep, b.text)
+                    short_of_coins = True
+                    continue
+                pending = price or 0
 
                 logger.info("軍火補給商店命中可購項目：%s，點擊檢查與購買", b.text)
                 self.device.tap(b.cx, max(160, b.cy - 25), label=f"選購軍火商品-{b.text}")
@@ -198,7 +201,8 @@ class EventShopTask(BaseTask):
                     self.device.sleep(1.5)
                     after_img, after_boxes, after = self.nav.look()
                     if after.screen is not Screen.REWARD:
-                        logger.warning("按了兌換但沒看到獲得道具（目前是 %s），不算買到：%s", after, b.text)
+                        said = " ".join(q.text for q in after_boxes if 340 <= q.cx <= 940 and 150 <= q.cy <= 570)
+                        logger.warning("按了兌換但沒看到獲得道具（%s：%s），不算買到：%s", after, said[:80], b.text)
                         self.nav.cancel_dialog(after_img, after_boxes)
                         self.device.sleep(0.8)
                         continue
@@ -215,7 +219,7 @@ class EventShopTask(BaseTask):
                 self.device.sleep(0.9)
 
         self.nav.return_to_main()
-        summary = f"普通補給商店完成，共購買 {bought} 項（外觀裝備箱：{'開' if buy_app else '關'}）"
+        summary = f"普通補給商店完成，共購買 {bought} 項（外觀裝備箱：{'開' if buy_app else '關'}）{'；有想買的但物資不夠' if short_of_coins else ''}"
         logger.info(summary)
         return TaskResult(self.display_name, True, summary, actions=bought, details={"bought": bought})
 
@@ -224,7 +228,8 @@ class EventShopTask(BaseTask):
         從母港進入普通補給商店的軍火分頁。
         2026-12-24 改版後要走左側選單「補給道具」->「補給商店」；舊版面是商店首頁右下的『補給商店』。
         """
-        if not self.nav.open_from_main("商店", POS["main_shop"], {Screen.SHOP}):
+        # 剛登入時活動公告可能剛好蓋上來，再試一次
+        if not any(self.nav.open_from_main("商店", POS["main_shop"], {Screen.SHOP}) for _ in range(2)):
             return False
         for _ in range(5):
             img, boxes, state = self.nav.look()

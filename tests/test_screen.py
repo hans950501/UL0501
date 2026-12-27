@@ -2428,6 +2428,14 @@ class SupplyShopTests(unittest.TestCase):
         self.assertEqual(result.actions, 1)
         self.assertEqual(taps[:2], ["選購軍火商品-裝備箱(浪漫心意@297,299", "buy"])  # 不點頁首公告
 
+    def test_nothing_is_tapped_when_there_are_not_enough_coins(self) -> None:
+        from unittest import mock
+
+        for coins, bought in ((100, 0), (90000, 1)):
+            with mock.patch("al_bot.game.tasks.event_shop.read_shop_coins", return_value=coins):
+                result, taps = self._run(["裝備箱(浪漫心意", "裝備箱(浪漫心意", "已售罄"], "外觀裝備箱(浪漫心意)")
+            self.assertEqual((result.actions, "buy" in taps, "物資不夠" in result.summary), (bought, bool(bought), not bought))
+
     def test_other_boxes_are_cancelled_after_reading_the_full_name(self) -> None:
         result, taps = self._run(["裝備箱(某某", "裝備箱(某某", "已售罄"], "普通裝備箱(某某)")
         self.assertEqual(result.actions, 0)
@@ -2495,6 +2503,43 @@ class CrashRecoveryTests(unittest.TestCase):
         self.assertEqual(log, ["emulator", "ready", "run"] * 3)
         self.assertEqual([(r.success, r.summary) for r in results], [(True, "完成")])
         self.assertEqual(bot.last_error, "")
+
+    def test_full_dock_is_cleaned_and_a_cleanup_error_does_not_end_the_run(self) -> None:
+        """實機：整理船塢時又丟出「船塢已滿」，整批中斷，後面的任務都沒跑."""
+        from unittest import mock
+
+        from al_bot.engine import runner as engine
+        from al_bot.game.navigator import DockFullError, GameCrashedError
+        from al_bot.game.tasks.base import TaskResult
+
+        for outcome, runs, ok in (
+            (TaskResult("整理船塢", True, "強化 2 艘", actions=2), 2, [True, True]),
+            (DockFullError("船塢已滿"), 1, [False, False]),
+            (GameCrashedError("遊戲閃退了"), 2, [True]),
+        ):
+            with mock.patch.object(engine, "DockCleanupTask", mock.Mock()) as cleanup:
+                cleanup.display_name = "整理船塢"
+                cleanup.return_value.run.side_effect = [outcome]
+                log, results, bot = self._run([DockFullError("船塢已滿")], 3)
+            self.assertEqual((log.count("run"), [r.success for r in results], bot.state), (runs, ok, "idle"))
+
+    def test_full_dock_dialog_is_closed_with_the_red_x(self) -> None:
+        import numpy as np
+
+        from al_bot.game.navigator import DockFullError, GameNavigator
+        from al_bot.vision.matcher import ScreenVision
+
+        boxes = parse("訊息@390,196|INFORMATION@498,204|船塢已滿，請前往整理或擴充@640,346|整理@440,508|拓展@640,508|強化@840,508")
+        image = np.full((720, 1280, 3), 60, dtype=np.uint8)
+        image[173:219, 859:929] = (70, 70, 205)
+        image[180:212, 890:898] = 255
+        device = _Device()
+        device.sleep = lambda _s: None  # type: ignore[method-assign]
+        nav = GameNavigator(device, ScreenVision(), save_error_screenshots=False)  # type: ignore[arg-type]
+        with self.assertRaises(DockFullError):
+            nav.handle_common_popups(image, boxes)
+        self.assertEqual(len(device.taps), 1)
+        self.assertTrue(859 <= device.taps[0][0] <= 929 and 173 <= device.taps[0][1] <= 219, device.taps)
 
     def test_restarts_are_limited_and_can_be_turned_off(self) -> None:
         from al_bot.game.navigator import GameCrashedError

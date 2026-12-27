@@ -195,6 +195,23 @@ class BotRunner:
         self.state = "stopping"
         return True
 
+    @staticmethod
+    def _clean_dock(nav: GameNavigator, cfg: dict[str, Any]) -> TaskResult:
+        """船塢已滿時自動整理；整理本身出錯只算這次沒清到，不拖垮後面的任務."""
+        stop_on_dock_full, nav.stop_on_dock_full = nav.stop_on_dock_full, False  # 正在處理這件事，不用再通報
+        try:
+            return DockCleanupTask(nav, cfg).run()
+        except (
+            InterruptedError, AccountLoginRequiredError, GameUpdateRequiredError, GameMaintenanceError,
+            DeviceLostError, GameCrashedError,
+        ):
+            raise
+        except Exception as exc:
+            logger.exception("整理船塢發生異常：%s", exc)
+            return TaskResult(DockCleanupTask.display_name, False, f"執行異常：{exc}")
+        finally:
+            nav.stop_on_dock_full = stop_on_dock_full
+
     def other_running_emulators(self) -> list[str]:
         """本工具以外、還在執行的雷電實例名稱（例如別的遊戲的自動化正在用）."""
         mine = int(self.cfg_mgr.data.get("emulator", {}).get("instance_index", 0))
@@ -203,7 +220,13 @@ class BotRunner:
     def close_emulator_if_started(self) -> None:
         """關掉這次執行才打開的模擬器；玩家本來就開著的不動."""
         if self._started_emulator:
-            self._build_ldplayer().quit(int(self.cfg_mgr.data.get("emulator", {}).get("instance_index", 0)))
+            ld, index = self._build_ldplayer(), int(self.cfg_mgr.data.get("emulator", {}).get("instance_index", 0))
+            ld.quit(index)
+            # 還沒關完就睡眠的話，醒來才會繼續關，下一趟會撞上關到一半的模擬器
+            deadline = time.time() + 30
+            while ld.is_running(index) and time.time() < deadline:
+                time.sleep(1.0)
+            time.sleep(3.0)
 
     def _normalize_task_names(self, task_names: list[str] | None) -> list[str]:
         custom_order = self.cfg_mgr.data.get("schedule", {}).get("task_order")
@@ -361,7 +384,11 @@ class BotRunner:
                                 task.display_name,
                             )
                             self.current_task = "船塢已滿自動整理"
-                            cleanup_res = DockCleanupTask(nav, cfg).run()
+                            try:
+                                cleanup_res = self._clean_dock(nav, cfg)
+                            except (DeviceLostError, GameCrashedError) as crash:
+                                crash_restarts = self._recover_from_crash(crash, ld, nav, emu_cfg, crash_restarts)
+                                continue
                             results.append(cleanup_res)
                             self.last_results = [r.to_dict() for r in results]
                             if cleanup_res.actions <= 0:

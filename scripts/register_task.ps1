@@ -68,12 +68,13 @@ foreach ($t in $ParsedTimes) {
     $Triggers += New-ScheduledTaskTrigger -Daily -At ([DateTime]::ParseExact($t, "HH:mm", $null))
 }
 
+# 重疊時排隊：上一趟讓電腦睡眠後要等醒來才算結束，用 IgnoreNew 的話喚醒電腦的那一趟會被略過
 $Settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `
     -ExecutionTimeLimit (New-TimeSpan -Hours 4) `
-    -MultipleInstances IgnoreNew `
+    -MultipleInstances Queue `
     -WakeToRun:$Wake
 
 Register-ScheduledTask `

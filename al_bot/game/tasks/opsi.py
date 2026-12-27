@@ -1325,7 +1325,11 @@ class OperationSirenTask(BaseTask):
     def _pick_info_mission(self, boxes: list[Any], tried: set[str], cfg: dict[str, Any]) -> tuple[str, str, Any] | None:
         """看完整份情報清單，回傳還沒試過、獎勵最好的任務（識別碼、名稱、檢視鍵）（清單會停在看得到它的位置）."""
         def candidates(rows: list[tuple[str, Any]]) -> list[tuple[str, str, Any]]:
-            return [m for m in key_missions(rows) if m[0] not in tried and is_mission_wanted(m[1], cfg)]
+            # 海域探索只要交憑證、沒有地方可去，按檢視不會有反應；湊夠憑證時由前面的「領取」處理
+            return [
+                m for m in key_missions(rows)
+                if m[0] not in tried and mission_kind(m[1]) != "sea_explore" and is_mission_wanted(m[1], cfg)
+            ]
 
         def scroll(up: bool) -> list[tuple[str, Any]]:
             y1, y2 = (540, 230) if up else (230, 540)
