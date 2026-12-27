@@ -109,6 +109,22 @@ def high_rarity_equipment_selected(image: np.ndarray, boxes: list[OCRBox]) -> bo
     return False
 
 
+PLAIN_RARITIES = ("common", "blue")
+PURPLE_BULIN = "泛用型布里"
+_CONFIRM_NAME_ROWS = (309, 552)  # 退役確認視窗兩排卡片的船名高度
+
+
+def is_purple_bulin(ship: DockShipInfo) -> bool:
+    """紫布里；金布里是「試作型布里MKII」、彩布里是「特裝型布里MKIII」，名字不同."""
+    return ship.rarity in ("purple", *PLAIN_RARITIES) and text_matches(ship.name or "", (PURPLE_BULIN,))
+
+
+def confirm_lists_only_bulins(boxes: list[OCRBox], count: int) -> bool:
+    """退役確認視窗上的船名是不是剛好 count 個紫布里、沒有別的船."""
+    names = [b.text for b in boxes if any(abs(b.cy - y) <= 16 for y in _CONFIRM_NAME_ROWS) and 200 <= b.cx <= 1090]
+    return count > 0 and len(names) == count and all(text_matches(n, (PURPLE_BULIN,)) for n in names)
+
+
 def should_retire_ship(ship: DockShipInfo, keep_rules: dict[str, Any]) -> tuple[bool, str]:
     """
     嚴格判斷單艘艦船是否允許退役（保守原則：命中任一保護條件或資訊不明絕不退役！）：
@@ -350,11 +366,14 @@ class DockCleanupTask(BaseTask):
         keep_rules: dict[str, Any],
         what: str,
         max_steps: int = 16,
+        bulins: int = 0,
     ) -> str:
         """
         依畫面處理「確認 -> 拆解裝備選擇 -> 將獲得材料 -> 獲得道具」，直到回到 home 畫面。
         回傳 done（有處理視窗且已回原頁）、nothing（沒有跳任何視窗）、blocked（煞車取消）、stuck（卡住）。
+        bulins：這批全是紫布里時的艘數；確認視窗核對無誤後，才放行遊戲的「精銳以上」警告。
         """
+        bulins_verified = False
         handled = 0
         home_seen = 0
         taps_on_same = 0
@@ -396,7 +415,15 @@ class DockCleanupTask(BaseTask):
             if state.screen in (Screen.RETIRE_CONFIRM, Screen.DIALOG):
                 dx1, dy1, dx2, dy2 = RETIRE_DIALOG_ROI
                 text = " ".join(b.text for b in boxes if dx1 <= b.cx <= dx2 and dy1 <= b.cy <= dy2)
-                risky = state.screen is Screen.DIALOG and text_matches(text, KW["retire_warn_high_rarity"])
+                if state.screen is Screen.RETIRE_CONFIRM and bulins:
+                    bulins_verified = confirm_lists_only_bulins(boxes, bulins)
+                    if not bulins_verified:
+                        logger.error("確認視窗上不是剛好 %d 艘紫布里（%s），取消", bulins, text[:50])
+                        self.nav.cancel_dialog(img, boxes)
+                        self.device.sleep(1.0)
+                        return "blocked"
+                warnings = [k for k in KW["retire_warn_high_rarity"] if not (bulins_verified and k == "精銳")]
+                risky = state.screen is Screen.DIALOG and text_matches(text, warnings)
                 if risky or should_abort_retire_confirm_dialog(text, keep_rules):
                     logger.error("%s確認視窗含受保護內容（%s），取消", what, text[:50])
                     self.nav.cancel_dialog(img, boxes)
@@ -503,42 +530,36 @@ class DockCleanupTask(BaseTask):
             before = read_dock_capacity(boxes)
 
             # 實測：遊戲內建「一鍵退役」不會自動選取布里，因此一律逐張依保護條件手動選取
-            selected = 0
+            plain: list[tuple[int, int, DockShipInfo]] = []
+            bulins: list[tuple[int, int, DockShipInfo]] = []
             for top in DOCK_CARD_TOPS:
                 for cx in DOCK_GRID_COLS:
-                    if selected >= MAX_RETIRE_SELECTION:
-                        break
                     ship = self._read_card(img, boxes, cx, top, need_level=int(keep_rules.get("keep_level_min", 2)) > 0)
                     if ship is None:
                         continue
                     allow, reason = should_retire_ship(ship, keep_rules)
-                    if not allow:
+                    if allow and is_purple_bulin(ship):
+                        bulins.append((cx, top + CARD_CENTER_DY, ship))
+                    elif allow and ship.rarity in PLAIN_RARITIES:
+                        plain.append((cx, top + CARD_CENTER_DY, ship))
+                    else:
+                        reason = "紫色以上只退役紫布里" if allow else reason
                         logger.info("保留（%s）：%s", reason, ship.name or "（船名讀不到）")
-                        continue
-                    logger.info("勾選退役（品質=%s，等級=%s）：%s", ship.rarity, ship.level, ship.name)
-                    self.device.tap(cx, top + CARD_CENTER_DY, label="勾選安全退役艦船")
-                    self.device.sleep(0.35)
-                    selected += 1
 
-            if selected == 0:
+            # 紫布里會多跳「精銳以上」警告，單獨一批才能確認警告說的只有它們
+            batch = (plain or bulins)[:MAX_RETIRE_SELECTION]
+            if not batch:
                 logger.info("目前頁面已無符合安全退役條件的艦船，退役階段結束")
                 break
+            for cx, cy, ship in batch:
+                logger.info("勾選退役（品質=%s，等級=%s）：%s", ship.rarity, ship.level, ship.name)
+                self.device.tap(cx, cy, label="勾選安全退役艦船")
+                self.device.sleep(0.35)
 
-            self.device.sleep(0.5)
-            _, boxes, _ = self.nav.look()
-            shown = read_selected_count(boxes)
-            if shown is None or not 1 <= shown <= selected:
-                logger.warning("畫面顯示已選中 %s 艘，與預期 %d 艘不符，放棄本批", shown, selected)
+            shown, outcome = self._submit_retire_batch(batch_idx, len(batch), keep_rules, bulins_only=not plain)
+            if outcome == "mismatch":
                 self._stuck = True
                 break
-            submit = find_text(boxes, "確定", (1060, 640, 1250, 700))
-            if submit is None:
-                self._stuck = True
-                break
-            self.device.tap(submit.cx, submit.cy, label=f"提交第{batch_idx + 1}批退役")
-            self.device.sleep(1.3)
-
-            outcome = self._settle_dialogs({Screen.RETIRE_SELECT}, keep_rules=keep_rules, what="退役")
             if outcome == "blocked":
                 logger.warning("觸發退役安全煞車，已取消本批退役並中止後續退役")
                 break
@@ -553,6 +574,25 @@ class DockCleanupTask(BaseTask):
             logger.info("第 %d 批退役完成：%d 艘（船塢 %s -> %s）", batch_idx + 1, freed, before, after)
 
         return total_retired
+
+    def _submit_retire_batch(
+        self, batch_idx: int, expected: int, keep_rules: dict[str, Any], *, bulins_only: bool = False
+    ) -> tuple[int, str]:
+        """核對「已選中」數量後按確定；回傳 (選中數, 結果)，數量不對或找不到按鈕時結果是 mismatch、什麼都不按."""
+        self.device.sleep(0.5)
+        _, boxes, _ = self.nav.look()
+        shown = read_selected_count(boxes)
+        if shown is None or not (expected if bulins_only else 1) <= shown <= expected:
+            logger.warning("畫面顯示已選中 %s 艘，與預期 %d 艘不符，放棄本批", shown, expected)
+            return shown or 0, "mismatch"
+        submit = find_text(boxes, "確定", (1060, 640, 1250, 700))
+        if submit is None:
+            return shown, "mismatch"
+        self.device.tap(submit.cx, submit.cy, label=f"提交第{batch_idx + 1}批退役")
+        self.device.sleep(1.3)
+        return shown, self._settle_dialogs(
+            {Screen.RETIRE_SELECT}, keep_rules=keep_rules, what="退役", bulins=expected if bulins_only else 0
+        )
 
     def _read_card(
         self, img: np.ndarray, boxes: list[OCRBox], cx: int, top: int, *, need_level: bool

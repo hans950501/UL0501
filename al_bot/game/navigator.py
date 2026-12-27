@@ -692,12 +692,14 @@ class GameNavigator:
         # 1. 船塢已滿保護
         if self.vision.ocr.find_first(image, KW["dock_full"], boxes=scanned) is not None:
             self.save_debug_screenshot("dock_full", image)
+            # 這個視窗只有「整理／拓展／強化」和紅 X；不先關掉，接著去整理船塢時又會看到它
+            closed = self.cancel_dialog(image, scanned)
+            if closed:
+                self.device.sleep(1.0)
             if self.stop_on_dock_full:
                 raise DockFullError("偵測到船塢已滿！為避免卡死或誤操作，已安全停止當前出擊任務。")
-            logger.warning("偵測到船塢已滿提示，嘗試取消彈窗")
-            cancel = self.vision.ocr.find_first(image, KW["cancel"], boxes=scanned)
-            if cancel:
-                self.device.tap(cancel.cx, cancel.cy, label="取消船塢提示")
+            if closed:
+                logger.warning("偵測到船塢已滿提示，已關閉")
                 return True
 
         # 2. 網路斷線重連

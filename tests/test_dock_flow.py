@@ -101,6 +101,96 @@ class DockFlowTests(unittest.TestCase):
         self.assertEqual(result, "done")
         self.assertEqual(taps, ["取消彈窗"])
 
+    def _retire(self, ships, *, listed=None, warning="選擇角色中有精銳以上的角色：", rules=None):
+        """模擬退役頁：勾選／取消勾選、確認視窗，以及有紫色以上時遊戲另外跳的警告."""
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from al_bot.game.tasks import dock_cleanup as dc
+
+        state = {"page": "home", "left": list(ships), "sel": set(), "retired": [], "blocked": 0}
+        spots = {(cx, top): i for i, (top, cx) in enumerate((t, c) for t in dc.DOCK_CARD_TOPS for c in dc.DOCK_GRID_COLS)}
+
+        def look():
+            if state["page"] == "home":
+                boxes = [
+                    box("船塢", 145, 26), box(f"船塢容量：{300 + len(state['left'])}/320", 500, 30), box("一鍵退役", 800, 675),
+                    box(f"已選中: {len(state['sel'])}", 211, 673, hw=60), box("確定", 1155, 668),
+                ]
+            elif state["page"] == "confirm":
+                chosen = [state["left"][i] for i in sorted(state["sel"])]
+                names = [{"bulin": "泛用型布里"}.get(s, "船") for s in chosen] if listed is None else listed
+                boxes = CONFIRM + [box(n, 280 + 180 * (i % 5), 309 if i < 5 else 552) for i, n in enumerate(names)]
+            else:
+                boxes = [
+                    box("訊息", 388, 204), box(warning, 634, 262, hw=150), box("是否確認", 640, 419),
+                    box("取消", 486, 497), box("確定", 793, 496),
+                ]
+            from al_bot.game.screen import classify_screen
+            return np.zeros((720, 1280, 3), dtype=np.uint8), boxes, classify_screen(boxes)
+
+        def tap(x, y, label="", **_kw):
+            if state["page"] == "home":
+                spot = spots.get((x, y - dc.CARD_CENTER_DY))
+                if spot is not None:
+                    state["sel"] ^= {spot}
+                elif (x, y) == (1155, 668):
+                    state["page"] = "confirm"
+            elif "取消" in label:
+                state["blocked"] += state["page"] == "warn"
+                state["page"] = "confirm" if state["page"] == "warn" else "home"
+            else:
+                rare = any(state["left"][i] not in ("common", "blue") for i in state["sel"])
+                if state["page"] == "confirm" and rare:
+                    state["page"] = "warn"
+                else:
+                    state["retired"] += [state["left"][i] for i in state["sel"]]
+                    state["left"] = [s for i, s in enumerate(state["left"]) if i not in state["sel"]]
+                    state["sel"], state["page"] = set(), "home"
+
+        def read_card(_img, _boxes, cx, top, need_level):
+            i = spots[(cx, top)]
+            if i >= len(state["left"]):
+                return None
+            kind = state["left"][i]
+            name = {"bulin": "泛用型布里", "gold_bulin": "試作型布里MKII"}.get(kind, "船")
+            rarity = {"bulin": "purple", "gold_bulin": "gold"}.get(kind, kind)
+            return dc.DockShipInfo(name=name, rarity=rarity, level=1, is_locked=False, cx=cx, cy=top)
+
+        device = SimpleNamespace(tap=tap, sleep=lambda _s: None, screenshot=lambda: look()[0])
+        vision = ScreenVision()
+        nav = GameNavigator(device, vision, save_error_screenshots=False)  # type: ignore[arg-type]
+        nav.look = look  # type: ignore[method-assign]
+        task = DockCleanupTask(nav, {})
+        task._enter_retire_page, task._read_card = lambda: True, read_card  # type: ignore[method-assign]
+        rules = {"keep_rarity_ssr": False, "keep_rarity_sr": False, "keep_bulin_sr": False, "keep_level_min": 0, **(rules or {})}
+        with mock.patch.object(dc, "detect_dialog_gem_danger", return_value=None):
+            return task._retire_surplus_ships(keep_rules=rules), state
+
+    def test_only_white_blue_and_purple_bulins_are_retired(self) -> None:
+        """實機：混到一艘金色船，煞車把整批取消，一艘都沒退役。紫布里單獨一批，其他紫色以上不碰."""
+        freed, state = self._retire(["gold", "blue", "bulin", "common", "purple", "gold_bulin", "bulin"])
+        self.assertEqual((freed, state["retired"]), (4, ["blue", "common", "bulin", "bulin"]))
+        self.assertEqual((state["left"], state["blocked"]), (["gold", "purple", "gold_bulin"], 0))
+
+    def test_bulins_are_kept_when_protected_or_not_fully_verified(self) -> None:
+        for kwargs in (
+            {"rules": {"keep_bulin_sr": True}},
+            {"listed": ["泛用型布里", "喬治·萊格"]},  # 視窗上有別的船
+            {"listed": ["泛用型布里"]},  # 數量對不上
+            {"listed": ["泛用型布里", "泛用型布里", "船"]},
+            {"warning": "選擇角色中有超稀有以上的角色："},
+            {"warning": "選擇角色中有精銳以上、已突破的角色："},
+        ):
+            freed, state = self._retire(["bulin", "bulin"], **kwargs)
+            self.assertEqual((freed, state["retired"]), (0, []), kwargs)
+
+    def test_misread_high_rarity_ship_is_still_stopped_by_the_warning(self) -> None:
+        result, taps = run_settle([CONFIRM, [
+            box("訊息", 388, 204), box("選擇角色中有精銳以上的角色：", 634, 262, hw=150), box("取消", 486, 497), box("確定", 793, 496),
+        ], HOME])
+        self.assertEqual((result, "取消" in taps[-1]), ("blocked", True))
+
     def test_card_frame_colours(self) -> None:
         def frame(hsv) -> str:
             img = np.zeros((720, 1280, 3), dtype=np.uint8)
